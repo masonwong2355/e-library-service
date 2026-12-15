@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>E-Library — Architecture Walkthrough (Interview)</title>
+<style>
+  :root {
+    --bg: #f6f3ec; --ink: #1f2a30; --muted: #5b6770; --line: #cfc9bb;
+    --catalog: #dbe8f5; --catalog-b: #2f6aa3;
+    --lending: #dcefdc; --lending-b: #2f7d3b;
+    --content: #f8e8c8; --content-b: #a86a10;
+    --edge: #e7e7e2; --edge-b: #6b7378; --accent: #8a3b12;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: "Helvetica Neue", Helvetica, Arial, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); line-height: 1.6; }
+  main { max-width: 1120px; margin: 0 auto; padding: 32px 20px 56px; }
+  h1 { font-size: 1.9rem; margin: 0 0 4px; }
+  h2 { font-size: 1.25rem; margin: 40px 0 10px; border-bottom: 2px solid var(--ink); padding-bottom: 4px; }
+  h3 { font-size: 1.05rem; margin: 0 0 6px; }
+  .sub { color: var(--muted); margin: 0 0 16px; }
+  .pitch { background: #fff; border-left: 5px solid var(--accent); padding: 12px 18px; font-size: 1.05rem; }
+  .diagram { background: #fffdf8; border: 1px solid var(--line); border-radius: 6px; padding: 8px; overflow-x: auto; }
+  svg { display: block; width: 100%; min-width: 760px; height: auto; font-family: var(--mono); }
+  svg text { fill: var(--ink); }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 12px 0 0; font-size: .85rem; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend svg { display: inline-block; width: 38px; min-width: 0; height: 14px; }
+  .sw { width: 14px; height: 14px; border: 2px solid; display: inline-block; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; }
+  .card p { margin: 4px 0; }
+  .why { color: var(--accent); font-weight: 700; }
+  .cost { color: var(--muted); font-size: .92rem; }
+  .tag { display: inline-block; font: 700 .72rem var(--mono); padding: 1px 7px; border-radius: 3px; margin-right: 6px; color: #fff; }
+  .t-c { background: var(--catalog-b); } .t-l { background: var(--lending-b); } .t-k { background: var(--content-b); } .t-s { background: var(--edge-b); }
+  ol.steps { counter-reset: s; list-style: none; padding: 0; margin: 8px 0; }
+  ol.steps li { counter-increment: s; position: relative; padding: 4px 0 4px 38px; }
+  ol.steps li::before { content: counter(s); position: absolute; left: 0; top: 5px; width: 24px; height: 24px; border-radius: 50%;
+    background: var(--ink); color: #fff; font: 700 .8rem var(--mono); display: grid; place-items: center; }
+  code { font-family: var(--mono); font-size: .86em; background: #ece7da; padding: 1px 4px; border-radius: 3px; }
+  table { border-collapse: collapse; width: 100%; font-size: .92rem; background: #fff; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid #ddd6c5; vertical-align: top; }
+  th { background: #ece7da; }
+  details { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 8px 14px; margin: 8px 0; }
+  summary { cursor: pointer; font-weight: 700; }
+  summary:focus-visible { outline: 3px solid var(--catalog-b); outline-offset: 2px; }
+  footer { margin-top: 40px; color: var(--muted); font-size: .85rem; border-top: 1px solid var(--line); padding-top: 10px; }
+  @media (max-width: 700px) { main { padding: 20px 12px; } h1 { font-size: 1.5rem; } }
+  @media print { body { background: #fff; } details { break-inside: avoid; } details > * { display: block; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>E-Library Service — Architecture Walkthrough</h1>
+  <p class="sub">For the interviewer: how the whole project is put together, and the reasoning behind each decision. Java 21 · Spring Boot 4 · PostgreSQL · Keycloak · Next.js</p>
+
+  <p class="pitch"><strong>The 30-second version:</strong> users browse, borrow, read and return books and journals. The backend is a <strong>modular monolith with one deployable</strong>, split into three modules: <code>catalog</code> (what exists), <code>lending</code> (who may read what) and <code>content</code> (how a file is opened). Login is delegated to Keycloak (OIDC); the API only validates JWTs. Two things matter most: <strong>a licence is never over-lent under concurrency</strong>, and <strong>a book is never handed over whole. It is served page by page, and the loan is re-checked on every page.</strong></p>
+
+  <h2>1. System map</h2>
+  <div class="diagram">
+  <svg viewBox="0 0 1180 655" role="img" aria-labelledby="t d">
+    <title id="t">E-Library system map</title>
+    <desc id="d">A reader signs in with Keycloak and uses the Next.js web app, which proxies /api to the Spring Boot backend. The backend validates Keycloak tokens. Inside the backend, lending depends one way on catalog and content. Data lives in PostgreSQL and a read-only folder of page images.</desc>
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#3b4850"/></marker>
+    </defs>
+
+    <!-- Tier labels -->
+    <g font-size="11" fill="#5b6770" style="letter-spacing:.08em">
+      <text x="30" y="30" style="fill:#5b6770">CLIENT</text>
+      <text x="230" y="30" style="fill:#5b6770">EDGE SERVICES</text>
+      <text x="470" y="30" style="fill:#5b6770">APPLICATION (ONE DEPLOYABLE)</text>
+    </g>
+
+    <!-- Reader -->
+    <rect x="30" y="250" width="130" height="80" rx="8" fill="#fff" stroke="#3b4850" stroke-width="2"/>
+    <circle cx="95" cy="276" r="9" fill="#fff" stroke="#3b4850" stroke-width="2"/>
+    <path d="M78 306 Q78 288 95 288 Q112 288 112 306z" fill="#fff" stroke="#3b4850" stroke-width="2"/>
+    <text x="95" y="322" font-size="12" font-weight="700" text-anchor="middle">Reader</text>
+
+    <!-- Keycloak -->
+    <rect x="230" y="60" width="170" height="80" rx="30" fill="#fff" stroke="#6b7378" stroke-width="2"/>
+    <text x="315" y="92" font-size="14" font-weight="700" text-anchor="middle">Keycloak</text>
+    <text x="315" y="110" font-size="11" text-anchor="middle">:8081 · OIDC / PKCE</text>
+    <text x="315" y="125" font-size="11" text-anchor="middle">identity provider</text>
+
+    <!-- Next.js -->
+    <rect x="230" y="250" width="170" height="80" fill="#fff" stroke="#3b4850" stroke-width="2"/>
+    <text x="315" y="278" font-size="14" font-weight="700" text-anchor="middle">Next.js web</text>
+    <text x="315" y="296" font-size="11" text-anchor="middle">:3100 · /api proxy</text>
+    <text x="315" y="312" font-size="11" text-anchor="middle">PageReader</text>
+    <g font-size="11" fill="#5b6770">
+      <text x="230" y="356" style="fill:#5b6770">Fetches each page with the</text>
+      <text x="230" y="370" style="fill:#5b6770">Bearer token and shows it</text>
+      <text x="230" y="384" style="fill:#5b6770">as a Blob URL. No file path</text>
+      <text x="230" y="398" style="fill:#5b6770">ever reaches the browser.</text>
+    </g>
+
+    <!-- Backend zone -->
+    <rect x="450" y="50" width="700" height="585" rx="8" fill="#fbfaf6" stroke="#1f2a30" stroke-width="2"/>
+
+    <!-- shared -->
+    <rect x="470" y="90" width="660" height="44" fill="var(--edge)" stroke="var(--edge-b)" stroke-width="2"/>
+    <text x="800" y="109" font-size="12" font-weight="700" text-anchor="middle">shared</text>
+    <text x="800" y="125" font-size="11" text-anchor="middle">JWT validation · RequestId · RFC 9457 errors · OpenAPI</text>
+
+    <!-- catalog -->
+    <rect x="470" y="170" width="290" height="130" fill="var(--catalog)" stroke="var(--catalog-b)" stroke-width="2"/>
+    <text x="486" y="194" font-size="13" font-weight="700">catalog · what exists</text>
+    <text x="486" y="216" font-size="12">2 controllers (read-only)</text>
+    <text x="486" y="232" font-size="12">CatalogService (front door)</text>
+    <text x="486" y="248" font-size="11" fill="#5b6770" style="fill:#5b6770">Caffeine cache, 10 min</text>
+    <text x="486" y="271" font-size="11">owns catalog_item, book,</text>
+    <text x="486" y="285" font-size="11">journal, article</text>
+
+    <!-- lending -->
+    <rect x="830" y="170" width="300" height="210" fill="var(--lending)" stroke="var(--lending-b)" stroke-width="2"/>
+    <text x="846" y="194" font-size="13" font-weight="700">lending · who may read</text>
+    <text x="846" y="216" font-size="12">3 controllers (REST)</text>
+    <text x="846" y="232" font-size="12">LoanService (borrow rules)</text>
+    <text x="846" y="248" font-size="12">LoanContentService (pages)</text>
+    <text x="846" y="271" font-size="11">owns licence, loan, users,</text>
+    <text x="846" y="285" font-size="11">idempotency_key</text>
+    <rect x="846" y="298" width="268" height="66" fill="#fff" stroke="var(--lending-b)" stroke-width="1.5" stroke-dasharray="5 4"/>
+    <text x="858" y="318" font-size="11">OverdueLoanJob · every minute</text>
+    <text x="858" y="334" font-size="11">LoanEvents · after commit</text>
+    <text x="858" y="352" font-size="10" fill="#5b6770" style="fill:#5b6770">background work, same process</text>
+
+    <!-- content -->
+    <rect x="830" y="430" width="300" height="70" fill="var(--content)" stroke="var(--content-b)" stroke-width="2"/>
+    <text x="846" y="454" font-size="13" font-weight="700">content · how a file opens</text>
+    <text x="846" y="474" font-size="12">ContentStorage (interface)</text>
+    <text x="846" y="490" font-size="12">LocalContentStorage</text>
+
+    <!-- PostgreSQL -->
+    <g aria-label="PostgreSQL">
+      <path d="M490 500 v62 a150 18 0 0 0 300 0 v-62" fill="#fff" stroke="#1f2a30" stroke-width="2"/>
+      <ellipse cx="640" cy="500" rx="150" ry="18" fill="#fff" stroke="#1f2a30" stroke-width="2"/>
+      <text x="640" y="533" font-size="14" font-weight="700" text-anchor="middle">PostgreSQL</text>
+      <text x="640" y="551" font-size="11" text-anchor="middle">metadata · loans · licences</text>
+      <text x="640" y="566" font-size="11" text-anchor="middle">Flyway · ddl-auto=validate</text>
+    </g>
+
+    <!-- Volume -->
+    <g aria-label="Content volume">
+      <path d="M890 545 v52 a90 13 0 0 0 180 0 v-52" fill="#fff" stroke="#1f2a30" stroke-width="2"/>
+      <ellipse cx="980" cy="545" rx="90" ry="13" fill="#fff" stroke="#1f2a30" stroke-width="2"/>
+      <text x="980" y="577" font-size="12" font-weight="700" text-anchor="middle">sample-content/</text>
+      <text x="980" y="593" font-size="11" text-anchor="middle">page images · read-only</text>
+    </g>
+
+    <!-- Arrows -->
+    <g fill="none" stroke="#3b4850" stroke-width="2" marker-end="url(#a)">
+      <path d="M160 290 H230"/>                 <!-- reader -> web -->
+      <path d="M95 250 V100 H230"/>             <!-- reader -> keycloak -->
+      <path d="M400 290 H430 V112 H470"/>       <!-- web -> shared -->
+      <path d="M615 134 V170"/>                 <!-- shared -> catalog -->
+      <path d="M980 134 V170"/>                 <!-- shared -> lending -->
+      <path d="M830 235 H760"/>                 <!-- lending -> catalog -->
+      <path d="M1040 380 V430"/>                <!-- lending -> content -->
+      <path d="M980 500 V531"/>                 <!-- content -> volume -->
+      <path d="M600 300 V470"/>                 <!-- catalog -> pg -->
+    </g>
+    <path d="M870 380 V415 H730 V472" fill="none" stroke="#3b4850" stroke-width="4" marker-end="url(#a)"/>
+    <path d="M450 100 H400" fill="none" stroke="#3b4850" stroke-width="2" stroke-dasharray="3 4" marker-end="url(#a)"/>
+
+    <!-- Arrow labels -->
+    <g font-size="10">
+      <text x="102" y="180" style="fill:#3b4850">login</text>
+      <text x="102" y="193" style="fill:#3b4850">(PKCE)</text>
+      <text x="425" y="85" text-anchor="middle" style="fill:#3b4850">JWKS</text>
+      <text x="422" y="208" text-anchor="end" style="fill:#3b4850">Bearer</text>
+      <text x="422" y="221" text-anchor="end" style="fill:#3b4850">/api/v1</text>
+      <text x="795" y="222" text-anchor="middle" style="fill:#3b4850">labels,</text>
+      <text x="795" y="262" text-anchor="middle" style="fill:#3b4850">page refs</text>
+      <text x="1032" y="410" text-anchor="end" style="fill:#3b4850">approved key only</text>
+      <text x="608" y="395" style="fill:#3b4850">reads</text>
+      <text x="722" y="440" text-anchor="end" style="fill:#3b4850">borrow = one local</text>
+      <text x="722" y="453" text-anchor="end" style="fill:#3b4850">transaction</text>
+    </g>
+  </svg>
+  </div>
+  <div class="legend" aria-label="Legend">
+    <span><svg viewBox="0 0 38 14"><path d="M0 7H34" stroke="#3b4850" stroke-width="2"/></svg> synchronous call</span>
+    <span><svg viewBox="0 0 38 14"><path d="M0 7H34" stroke="#3b4850" stroke-width="4"/></svg> hot path (every borrow)</span>
+    <span><svg viewBox="0 0 38 14"><path d="M0 7H34" stroke="#3b4850" stroke-width="2" stroke-dasharray="3 4"/></svg> occasional (fetch signing keys)</span>
+    <span><i class="sw" style="background:#dbe8f5;border-color:#2f6aa3"></i> catalog</span>
+    <span><i class="sw" style="background:#dcefdc;border-color:#2f7d3b"></i> lending</span>
+    <span><i class="sw" style="background:#f8e8c8;border-color:#a86a10"></i> content</span>
+    <span><i class="sw" style="background:#e7e7e2;border-color:#6b7378"></i> shared</span>
+    <span><i class="sw" style="border-color:#3b4850;border-style:dashed"></i> background work</span>
+  </div>
+  <p class="cost">Dependencies run one way only: <code>lending → catalog</code> and <code>lending → content</code>. <code>ModularityTest</code> fails the build on a dependency cycle or on access to another module's internals.</p>
+
+  <h2>2. Why it is built this way</h2>
+  <div class="grid">
+
+    <div class="card">
+      <h3><span class="tag t-s">overall</span>Modular monolith, not microservices</h3>
+      <p>One deployable. Spring Modulith splits it into modules at package level, and each module owns its own tables.</p>
+      <p><span class="why">Why:</span> a borrow must take a licence and write a loan together. In one database transaction that is simple and safe; across services it needs distributed transactions or compensation. The boundaries are drawn now, so the split can happen later if it is ever needed.</p>
+      <p class="cost">Cost: the boundaries are enforced by Modulith and tests, not by the network.</p>
+    </div>
+
+    <div class="card">
+      <h3><span class="tag t-c">catalog</span>Catalog does not know stock, and is read-only</h3>
+      <p>Catalog answers "what books and journals exist". Stock (licences) lives in lending.</p>
+      <p><span class="why">Why:</span> the dependency stays one-way (lending → catalog). Catalog would need to depend back on lending to know availability, which would make a cycle. Staying read-only means it can be cached freely and deployed alone later.</p>
+      <p class="cost">Cost: list pages make one extra call: <code>GET /availability?itemIds=</code>.</p>
+    </div>
+
+    <div class="card">
+      <h3><span class="tag t-l">lending</span>Licences use one atomic UPDATE, not read-then-write</h3>
+      <p><code>update licence set available = available - 1 where item_id = ? and available &gt; 0</code>. Zero rows updated means none left. A return uses the opposite condition, so a licence cannot be given back twice.</p>
+      <p><span class="why">Why:</span> when two people borrow the last licence at once, the database lets only one succeed, with no application-level locking. A per-user advisory lock serialises one user's own concurrent borrows, so the limit of 5 active loans cannot be slipped past.</p>
+      <p class="cost">Cost: some hand-written SQL. Reads use JPA; SQL is used only where correctness depends on one atomic statement.</p>
+    </div>
+
+    <div class="card">
+      <h3><span class="tag t-l">lending</span>An expired loan frees its licence straight away</h3>
+      <p>A loan is "active" by one rule only: not returned and not past due (<code>isActiveAt</code>). A background job returns overdue loans every minute. If a borrow finds no licence free, it releases one held by an expired loan on the spot.</p>
+      <p><span class="why">Why:</span> readers never wait for the job. A page is refused from the moment the loan expires, and availability matches what a borrow will actually do.</p>
+      <p class="cost">Cost: the same rule appears in SQL, in the borrow loop and in the job, so a change must touch all three.</p>
+    </div>
+
+    <div class="card">
+      <h3><span class="tag t-l">lending</span>Idempotency-Key: a retry never borrows twice</h3>
+      <p>A borrow may carry an <code>Idempotency-Key</code>. The same key with the same request returns the original loan; the same key with a different request gets 422. Only successes are remembered, and keys are purged after 24 hours.</p>
+      <p><span class="why">Why:</span> clients on poor networks retry, and a timeout must not turn into two loans.</p>
+    </div>
+
+    <div class="card">
+      <h3><span class="tag t-k">content</span>Pages are served one image at a time, never a whole PDF</h3>
+      <p>Every book and article is pre-rendered into page images (WebP). The client asks for a page by loan id and page number, and <strong>the loan is checked again on every page</strong>. No endpoint returns a whole book.</p>
+      <p><span class="why">Why:</span> a licence is a time-limited right to read. Handing over the whole file would leave a copy that a returned or expired loan cannot touch. With pages, the next page after the loan ends is refused. The first page also appears quickly, and a long book costs the browser no more than a short one.</p>
+      <p class="cost">Cost: <strong>this is not DRM</strong>. A delivered page can be screenshotted and cannot be revoked. The design limits how much a user can get and for how long, not what they do with a page they were entitled to see.</p>
+    </div>
+
+    <div class="card">
+      <h3><span class="tag t-k">content</span>ContentStorage is a tiny interface</h3>
+      <p><code>loadPage(objectKey)</code> is all of it. It knows nothing about loans, users or tokens. The key is built from the catalog's trusted prefix and a checked page number; a client never sends a key.</p>
+      <p><span class="why">Why:</span> authorisation and storage stay separate. Moving from local disk to S3 is another implementation, and the lending rules do not change. <code>LocalContentStorage</code> still treats the key as untrusted: it accepts a plain relative path only, the real path (after symlinks) must be inside the root, and the file must start with a WebP or PNG signature.</p>
+    </div>
+
+    <div class="card">
+      <h3><span class="tag t-k">content</span>No database connection held while an image streams</h3>
+      <p>Authorisation and the page lookup finish in one short transaction, and only then is the file opened. <code>LoanContentService</code> is deliberately not transactional, and <code>open-in-view</code> is <code>false</code>.</p>
+      <p><span class="why">Why:</span> a slow client downloading an image must not hold a connection from the pool. There are limits too: 3 s to get a connection, 5 s per statement, 2 s for a lock, 10 s per transaction, so one slow query cannot drain the pool.</p>
+    </div>
+
+    <div class="card">
+      <h3><span class="tag t-s">shared</span>Keycloak and JWT keep the backend stateless</h3>
+      <p>Login (OIDC / PKCE) belongs to Keycloak. The API is only a resource server: it checks the signature, the issuer and the audience (<code>elibrary-api</code>). The user is always the token's <code>sub</code>, never something the client sends.</p>
+      <p><span class="why">Why:</span> no password or session code to own, and instances can be added freely. The local <code>users</code> table keeps only the subject, the username and an internal <code>user_uuid</code>. No email is copied, so there is little personal data, and a change of identity provider does not touch the foreign keys.</p>
+      <p class="cost">Cost: a stolen token works until it expires or the loan ends.</p>
+    </div>
+
+    <div class="card">
+      <h3><span class="tag t-c">schema</span><code>catalog_item</code> and a composite foreign key</h3>
+      <p>A book and a journal share the id and title in <code>catalog_item</code> and keep only their own fields. Each subtype table carries <code>item_type</code> and a foreign key <code>(item_id, item_type)</code> back to <code>catalog_item</code>.</p>
+      <p><span class="why">Why:</span> an id is unique across both kinds, so it cannot be a book and a journal at once; a licence must point at a real item; and a loan list gets all titles and kinds from one <code>WHERE id IN (...)</code> query, with no N+1.</p>
+      <p class="cost">Cost: the database does not guarantee that every item has a subtype row. Such an orphan cannot be borrowed (it is reported as not found), a query lists any, and today only the sample data creates items.</p>
+    </div>
+
+    <div class="card">
+      <h3><span class="tag t-s">API</span>One error format: RFC 9457</h3>
+      <p>Every error, including a 401 that never reaches a controller, is a problem detail with a stable <code>code</code> and a <code>requestId</code>. The server makes the id, and it appears in the response header and in the log.</p>
+      <p><span class="why">Why:</span> the front end branches on <code>code</code> and never parses text. A reported id leads to the full stack trace, while the response leaks nothing internal.</p>
+    </div>
+
+    <div class="card">
+      <h3><span class="tag t-s">database</span>UUIDs, Flyway, and indexes that follow real queries</h3>
+      <p>All ids are UUIDs: they cannot be guessed or counted, and they can be created outside the database. Flyway owns the schema and Hibernate only validates. Each index answers a query that exists, for example trigram indexes for title search and a partial unique index for "one open loan per user and item".</p>
+      <p><span class="why">Why:</span> browse and search are different queries and need different indexes. The README measures this on 300,000 books: browse about 0.6 ms, search about 5 to 7 ms (about 120 ms with the earlier shape).</p>
+    </div>
+  </div>
+
+  <h2>3. The two flows that matter most</h2>
+  <div class="grid">
+    <div class="card">
+      <h3>Borrow: <code>POST /api/v1/loans</code></h3>
+      <ol class="steps">
+        <li>Validate the JWT. The user is the token's <code>sub</code>.</li>
+        <li>Take the per-user advisory lock, so one user's borrows queue up.</li>
+        <li>If there is an Idempotency-Key, check whether it was already used.</li>
+        <li>Ask catalog whether the item exists, plus its title and kind (one primary-key lookup).</li>
+        <li>Check the user has not borrowed it already and has fewer than 5 active loans.</li>
+        <li>Take a licence with the atomic UPDATE. If none is free, release one held by an expired loan.</li>
+        <li>Write the loan (14 days). After commit, publish <code>LoanEvents.Borrowed</code>.</li>
+      </ol>
+      <p class="cost">All of it is one local transaction, with no network call inside.</p>
+    </div>
+    <div class="card">
+      <h3>Read a page: <code>GET /loans/{id}/pages/{n}</code></h3>
+      <ol class="steps">
+        <li>Validate the JWT and take the <code>sub</code>.</li>
+        <li>Is the loan this user's? Someone else's is "not found", so ids reveal nothing.</li>
+        <li>Is it still active (not returned, not expired)?</li>
+        <li>Does the kind match? A book loan reads the book; a journal loan reads that journal's articles.</li>
+        <li>Catalog checks the page number and builds the key from the trusted prefix.</li>
+        <li>The short transaction ends, then <code>ContentStorage</code> opens the file and streams it.</li>
+        <li>Headers: <code>no-store, private</code> and <code>nosniff</code>.</li>
+      </ol>
+      <p class="cost">The authorisation decision is never cached: after a return, the next page is refused with 409.</p>
+    </div>
+  </div>
+
+  <h2>4. Honest limits and trade-offs</h2>
+  <table>
+    <thead><tr><th>Limit</th><th>Why it is accepted, or how it is handled</th></tr></thead>
+    <tbody>
+      <tr><td>Not DRM; a delivered page cannot be revoked</td><td>The aim is to limit how much a user can get and for how long. Real DRM needs a licensed reader.</td></tr>
+      <tr><td>No rate limiting inside the app</td><td>Listed in the TODO: it belongs at a gateway, per user from the token and per IP for anonymous traffic.</td></tr>
+      <tr><td>The cache (Caffeine) is per instance</td><td>It holds only facts that rarely change (kind, title, page location). Loan authorisation is never cached, so expiry takes effect at once.</td></tr>
+      <tr><td>Pages are read from a local folder</td><td>Several instances need the same folder mounted, or another <code>ContentStorage</code> implementation.</td></tr>
+      <tr><td>No renewals, no catalog import, no automated web tests</td><td>Recorded in the TODO. The scope is stated rather than hidden.</td></tr>
+      <tr><td>Page images have no selectable text or search</td><td>A production system would add a text layer or an accessible alternative.</td></tr>
+    </tbody>
+  </table>
+
+  <h2>5. How it would grow</h2>
+  <div class="grid">
+    <div class="card"><h3>Content on S3 and CloudFront</h3><p>A private bucket. The backend still makes the access decision, then issues <strong>short-lived signed access for one page</strong>, capped by the loan's remaining time. The database already stores a relative <code>object_prefix</code>, so this is a new storage implementation plus an endpoint that issues URLs; the lending rules do not change. Trade-off: a CDN scales easily, but a signed URL stays valid until it expires, so its lifetime must be short.</p></div>
+    <div class="card"><h3>Split into two services</h3><p>First separate schemas in the same database, then separate databases. Drop the <code>licence → catalog_item</code> foreign key, replace <code>CatalogService</code> with a REST or gRPC client, and let lending keep a local <code>(id, type, title)</code> projection fed by events, so a borrow does not wait on the network. Correctness does not depend on titles, so eventual consistency is enough.</p></div>
+  </div>
+
+
+  <footer>Last updated 2026-12-15. Compiled from the working tree on <code>main</code> (uncommitted changes included) and the README, not from a running deployment.</footer>
+</main>
+</body>
+</html>

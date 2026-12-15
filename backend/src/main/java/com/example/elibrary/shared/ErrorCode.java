@@ -17,7 +17,6 @@ public enum ErrorCode {
     LOAN_LIMIT_REACHED(HttpStatus.CONFLICT, "You have reached the maximum number of active loans"),
     NO_LICENCE_AVAILABLE(HttpStatus.CONFLICT, "All licences for this item are on loan"),
     IDEMPOTENCY_KEY_REUSED(HttpStatus.UNPROCESSABLE_ENTITY, "This Idempotency-Key was already used for a different request"),
-    RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS, "Too many requests, retry after the time in the Retry-After header"),
     // Errors that come from the framework or the platform rather than a business rule.
     INVALID_REQUEST(HttpStatus.BAD_REQUEST, "The request is malformed or a parameter is out of range"),
     VALIDATION_FAILED(HttpStatus.BAD_REQUEST, "Request validation failed"),

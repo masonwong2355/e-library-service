@@ -228,7 +228,11 @@ public class LoanService {
     }
 
     private ItemKind kindOf(Loan loan) {
-        return labelOf(catalog.labels(List.of(loan.getItemId())), loan).kind();
+        ItemLabel label = catalog.label(loan.getItemId());
+        if (label == null) {
+            throw new IllegalStateException("Loan " + loan.getId() + " refers to an item missing from the catalog");
+        }
+        return label.kind();
     }
 
     @Transactional(readOnly = true)
@@ -283,9 +287,7 @@ public class LoanService {
 
     /** Another user's loan is reported as missing, so loan ids reveal nothing. */
     private Loan find(String subject, UUID loanId) {
-        return users.find(subject)
-                .flatMap(userUuid -> loans.findByIdAndUserUuid(loanId, userUuid))
-                .orElseThrow(() -> new ApiException(LOAN_NOT_FOUND));
+        return loans.findByIdAndSubject(loanId, subject).orElseThrow(() -> new ApiException(LOAN_NOT_FOUND));
     }
 
     private LoanView view(Loan loan) {

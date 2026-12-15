@@ -7,7 +7,7 @@ import { ApiError, fetchImage } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 
 /** What to tell the reader for each way a request for a page can fail. */
-export function explain(error: unknown): { message: string; signIn?: boolean; ended?: boolean; wait?: number } {
+export function explain(error: unknown): { message: string; signIn?: boolean; ended?: boolean } {
   if (!(error instanceof ApiError)) {
     return { message: 'We could not reach the server. Check your connection and try again.' };
   }
@@ -22,8 +22,6 @@ export function explain(error: unknown): { message: string; signIn?: boolean; en
       return { message: 'That article is not part of this loan.' };
     case 'CONTENT_UNAVAILABLE':
       return { message: 'This page is not available right now. Please try again later.' };
-    case 'RATE_LIMITED':
-      return { message: `You are turning pages very quickly. Wait ${error.retryAfter ?? 'a few'} seconds and try again.`, wait: error.retryAfter };
     case 'SESSION_EXPIRED':
       return { message: 'Your session has expired.', signIn: true };
     default:

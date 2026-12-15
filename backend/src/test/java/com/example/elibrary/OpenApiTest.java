@@ -33,15 +33,6 @@ class OpenApiTest extends IntegrationTest {
     }
 
     @Test
-    void everyEndpointDocumentsRateLimiting() throws Exception {
-        mvc.perform(get("/v3/api-docs"))
-                .andExpect(jsonPath("$.paths['/api/v1/loans'].get.responses['429'].headers['Retry-After']").exists())
-                .andExpect(jsonPath("$.paths['/api/v1/loans/{id}/return'].post.responses['429']").exists())
-                // Browsing is public, but a request that carries a token is counted like any other.
-                .andExpect(jsonPath("$.paths['/api/v1/books'].get.responses['429']").exists());
-    }
-
-    @Test
     void documentsJournalsAndAvailability() throws Exception {
         mvc.perform(get("/v3/api-docs"))
                 .andExpect(jsonPath("$.paths['/api/v1/journals/{id}'].get.responses['404']"

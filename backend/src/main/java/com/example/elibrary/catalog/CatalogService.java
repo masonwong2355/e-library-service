@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -100,6 +101,15 @@ public class CatalogService {
     }
 
     /**
+     * Title and kind of one item, or null if there is no such book or journal. Cached: an item's kind never changes,
+     * and the page endpoints ask for it on every page. Nothing about who may read is cached here.
+     */
+    @Cacheable(value = "itemLabel", unless = "#result == null")
+    public ItemLabel label(UUID itemId) {
+        return labels(List.of(itemId)).get(itemId);
+    }
+
+    /**
      * What a reader of a book on loan is told: its title, author and number of pages. A book that has no pages yet
      * cannot be read, however valid the loan is.
      */
@@ -124,6 +134,7 @@ public class CatalogService {
      * read: callers must already have checked that the reader holds an active loan, and the reference must go no
      * further than the content storage.
      */
+    @Cacheable("bookPage")
     public PageRef bookPage(UUID bookId, int pageNumber) {
         var row = books.findPagesById(bookId).orElseThrow(() -> new ApiException(BOOK_NOT_FOUND));
         return pageRef(row.getObjectPrefix(), row.getTotalPages(), row.getPageFormat(), pageNumber);
@@ -133,6 +144,7 @@ public class CatalogService {
      * Where one page of an article is, but only if the article belongs to this journal. An article of another journal
      * is reported as not found, exactly like one that does not exist.
      */
+    @Cacheable("articlePage")
     public PageRef articlePage(UUID journalId, UUID articleId, int pageNumber) {
         var row = articles.findPages(articleId, journalId).orElseThrow(() -> new ApiException(ARTICLE_NOT_FOUND));
         return pageRef(row.getObjectPrefix(), row.getTotalPages(), row.getPageFormat(), pageNumber);

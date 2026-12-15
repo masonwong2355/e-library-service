@@ -12,7 +12,7 @@ import { ApiError, borrow } from './api';
  *   decided, so the key is dropped and the next click is a new attempt.
  * - The network dropped, the request timed out, or the server failed (5xx): the borrow may have gone through, so the
  *   key is kept and the next click returns that loan instead of repeating it. `unsure` is true.
- * - 429 (rate limited) and 401 (the session ended): the server did not look at this request, so they say nothing
+ * - 401 (the session ended): the server did not look at this request, so it says nothing
  *   about an earlier attempt whose reply was lost. The key is kept, `unsure` stays as it was, and the message says what
  *   to wait for. Dropping the key here is what would turn a borrow that did go through into "already borrowed".
  *
@@ -27,10 +27,6 @@ const UNSURE_MESSAGE = 'We could not confirm whether this went through. Press Bo
 /** What a failed borrow means for the key: see the comment on useBorrow. Exported for its test. */
 export function classify(e: unknown): { keepKey: boolean; unsure: boolean; message: string } {
   if (!(e instanceof ApiError)) return { keepKey: true, unsure: true, message: UNSURE_MESSAGE };
-  if (e.status === 429) {
-    const wait = e.retryAfter ? ` in ${e.retryAfter} seconds` : ' in a moment';
-    return { keepKey: true, unsure: false, message: `Too many requests. Press Borrow again${wait}.` };
-  }
   if (e.status === 401) {
     return { keepKey: true, unsure: false, message: 'Your session has ended. Sign in and press Borrow again.' };
   }

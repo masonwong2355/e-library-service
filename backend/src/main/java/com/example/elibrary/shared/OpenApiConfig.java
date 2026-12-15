@@ -17,7 +17,6 @@ import io.swagger.v3.oas.annotations.info.Info;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.security.SecurityScheme;
 import io.swagger.v3.oas.models.examples.Example;
-import io.swagger.v3.oas.models.headers.Header;
 import io.swagger.v3.oas.models.media.Content;
 import io.swagger.v3.oas.models.media.IntegerSchema;
 import io.swagger.v3.oas.models.media.MediaType;
@@ -53,9 +52,6 @@ class OpenApiConfig {
             var declared = method.getMethodAnnotation(Errors.class);
             var codes = new ArrayList<ErrorCode>(declared == null ? List.of() : List.of(declared.value()));
             boolean secured = method.getBeanType().isAnnotationPresent(SecurityRequirement.class);
-            // Any request that carries a valid token is counted, public endpoints included. Anonymous requests
-            // are limited at the edge instead.
-            codes.add(ErrorCode.RATE_LIMITED);
             codes.add(ErrorCode.INTERNAL_ERROR);
 
             if (operation.getResponses() == null) {
@@ -104,10 +100,6 @@ class OpenApiConfig {
         var response = new ApiResponse()
                 .description(codes.stream().map(ErrorCode::message).collect(Collectors.joining("; ")))
                 .content(problemContent(examples));
-        if (status == ErrorCode.RATE_LIMITED.status().value()) {
-            response.addHeaderObject("Retry-After", new Header()
-                    .description("Seconds to wait before retrying").schema(new IntegerSchema()));
-        }
         return response;
     }
 

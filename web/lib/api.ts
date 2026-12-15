@@ -25,10 +25,10 @@ export type ReadingMetadata = {
 
 /**
  * The server answered, with this status and, for the API's own errors, a stable code (for example LOAN_NOT_ACTIVE).
- * A 429 also says how many seconds to wait. A network failure is not an ApiError: the outcome is then unknown.
+ * A network failure is not an ApiError: the outcome is then unknown.
  */
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: string, readonly retryAfter?: number) {
+  constructor(message: string, readonly status: number, readonly code?: string) {
     super(message);
   }
 }
@@ -59,9 +59,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 /** The backend answers errors with RFC 9457 problem details; this turns one into an ApiError. */
 async function problem(response: Response): Promise<ApiError> {
   const body = await response.json().catch(() => null);
-  const wait = Number(response.headers.get('Retry-After'));
-  return new ApiError(body?.detail ?? `Request failed (${response.status})`, response.status, body?.code,
-    Number.isFinite(wait) && wait > 0 ? wait : undefined);
+  return new ApiError(body?.detail ?? `Request failed (${response.status})`, response.status, body?.code);
 }
 
 /**

@@ -80,7 +80,7 @@ The coverage report is written to `backend/target/site/jacoco/`.
 There is no endpoint that returns a whole book, article or PDF.
 
 Every error is an RFC 9457 problem detail with a stable `code` and a `requestId`, including the ones that never reach a
-controller (a missing token, a rate limit):
+controller (a missing or invalid token):
 
 ```json
 { "status": 400, "title": "Bad Request", "code": "VALIDATION_FAILED", "detail": "Request validation failed",
@@ -99,7 +99,6 @@ full exception. The id is made by the server, never taken from the client.
 | 404 | `BOOK_NOT_FOUND`, `JOURNAL_NOT_FOUND`, `ITEM_NOT_FOUND`, `LOAN_NOT_FOUND`, `ARTICLE_NOT_FOUND`, `PAGE_NOT_FOUND` (no such page for this loan); an unknown route is `INVALID_REQUEST` |
 | 409 | `NO_LICENCE_AVAILABLE`, `ALREADY_BORROWED`, `LOAN_LIMIT_REACHED`, `LOAN_NOT_ACTIVE` |
 | 422 | `IDEMPOTENCY_KEY_REUSED` |
-| 429 | `RATE_LIMITED` (with a `Retry-After` header) |
 | 500 | `CONTENT_UNAVAILABLE` (a valid loan whose page file is missing or not the image its name says, or a work with no pages prepared; says nothing about why or where), `INTERNAL_ERROR` (anything unexpected) |
 
 **Unexpected errors.** A last-resort handler turns any exception nothing else claims (a bug, a database outage, an
@@ -172,7 +171,7 @@ backend/src/main/java/com/example/elibrary/
 ├─ content/                     how a file is opened
 │  ├─ ContentStorage            the small interface other modules use
 │  └─ local/                    LocalContentStorage: files on the local disk
-└─ shared/                      errors, security, rate limiting, OpenAPI setup
+└─ shared/                      errors, security, OpenAPI setup
 ```
 
 Files directly in a module's folder are its public surface. A sub-folder is private to the module, except
@@ -389,8 +388,7 @@ and not once per document.
   system would add a text layer or an accessible alternative.
 - Pages are rendered ahead of time, so they must be re-prepared when a work changes, and each page request costs a
   database read for the authorisation.
-- Page-by-page requests are more requests than one download. A reader turning pages is nowhere near the rate limit
-  (120 a minute per user), and every page request counts toward it.
+- Page-by-page requests are more requests than one download, and there is no rate limit in the app to bound them (see Assumptions). A warm page request runs one database query (see [Caching and limits](#caching-and-limits)).
 
 **Future production architecture** (not built): private S3 bucket (no public access) behind CloudFront with origin access
 control; the backend keeps the decision and issues **short-lived signed access for one page** (or a small number of
@@ -519,7 +517,7 @@ page; on a phone it fills the screen. It fetches the page with the user's token 
 or unmounts, or the user signs out. A request for a page that is no longer wanted is aborted. It never fetches ahead,
 and stores nothing in localStorage, IndexedDB or Cache Storage. If the loan ends while it is open, the next page is
 refused, the reader says so, stops showing the page and refreshes the loan list. A session that has expired, a missing
-page, an unavailable page, rate limiting and a network failure each have a message.
+page, an unavailable page and a network failure each have a message.
 
 ### Try it with curl
 
@@ -573,21 +571,38 @@ curl -s -o page.webp -w '%{http_code}\n' -H "Authorization: Bearer $ALICE" $API/
 - **The overdue job isolates its failures.** Each loan is expired on its own, and cleaning up old idempotency keys is
   separate housekeeping: if it fails it is logged and the loans that are due are still returned.
 - **The web app keeps the Idempotency-Key as long as a borrow could have succeeded.** A network failure, a timeout or a
-  5xx keeps it; so do a `429` (it waits for `Retry-After`) and a `401` (sign in again), because those mean the server did
+  5xx keeps it; so does a `401` (sign in again), because that means the server did
   not look at the request and say nothing about an earlier attempt whose reply was lost. Only a definite answer (success,
-  or a rejection such as `ALREADY_BORROWED`) drops it. Otherwise a borrow that went through, followed by a `429`, would be
+  or a rejection such as `ALREADY_BORROWED`) drops it. Otherwise a borrow that went through, followed by a `401`, would be
   retried with a new key and reported as "already borrowed".
 
-## Rate limiting
 
-- **In the app:** each user who sends a valid token may make 120 requests per minute to `/api`, browsing included.
-  Over that, the API answers `429` with a `Retry-After` header, and every endpoint documents it. It is a
-  fixed-window counter held in memory; expired windows are swept once a minute, not on every request.
-- **At the edge (Cloudflare):** anything keyed on an IP address, meaning anonymous browsing and sign-in abuse,
-  belongs in Cloudflare rate limiting rules. Only there is the real client address known; behind a proxy the
-  app would see the proxy's address for everyone.
-- Because the count is in memory, each instance counts alone. A shared limit across instances would need
-  a gateway or a shared store.
+## Caching and limits
+
+**What is cached** (Caffeine, in each instance's memory, at most 10,000 entries, 10 minutes): an item's kind and title
+(`CatalogService.label`) and where a page is (`bookPage`, `articlePage`). These almost never change, and a page request
+needs both. A changed work is seen after at most 10 minutes; a re-rendered work uses a new prefix (`v2`) and would
+need the entry evicted if it must show at once.
+
+**What is never cached:** whether a loan may be read. Turning a page runs one query, "is this loan this user's, and
+active", so a returned or expired loan stops the next page at once. Before, a page ran four queries: the user by
+subject, the loan, the item's kind, and the page reference. Now the user and the loan are one join, and the other two
+come from the cache (`PageQueryCountTest` counts the queries and checks that a returned loan is still refused).
+Not cached: availability (it changes with every borrow and return), search results (too many keys), and book and
+journal details (an HTTP `Cache-Control` and `ETag` would be cheaper than a server cache, and nothing measured needs it).
+
+**Limits.** A stuck query or lock should not hold a connection for ever, or the pool runs dry and everything queues
+behind one request. Every connection waits at most 3 s for a pool slot (`hikari.connection-timeout`), 5 s per
+statement and 2 s for a lock (set when the connection is made; `DatabaseLimitsTest` checks them), and a transaction
+is cut off after 10 s. The 2 s lock limit is the one that matters for a borrow: it takes a per-user advisory lock.
+These numbers are starting points, not measurements. They also apply to Flyway, which shares the pool, so a large
+migration would need a longer `statement_timeout`.
+
+**An index that was not added.** A partial index on `loan (item_id, due_at) where returned_at is null` was measured
+for a hot book with a million returned loans and 50,000 overdue loans on other items. The existing partial index
+`loan_overdue` already leaves out returned loans, so the million are never read. The new index was fast when forced
+(0.3 ms instead of 12 ms) but the planner did not choose it, so it would cost every write for nothing. Revisit it if
+`EXPLAIN` on production data shows the overdue lookup reading many rows of other items.
 
 ## Assumptions
 
@@ -599,7 +614,7 @@ curl -s -o page.webp -w '%{http_code}\n' -H "Authorization: Bearer $ALICE" $API/
 - Browsing is public. Everything about loans needs a signed-in user.
 - A retried borrow with the same `Idempotency-Key` returns the original loan. Keys are per user, kept 24 hours, and only successful borrows are remembered. Reusing a key for a different request is a `422`.
 - The `idempotency_key` table is not tied to loans: it stores the operation, a hash of the request and the id of what was created, so a future operation adds a value, not a table.
-- Rate limits that need a user are done in the app; limits that need an IP address are done at the edge (see [Rate limiting](#rate-limiting)).
+- Rate limiting is not in the app. It belongs at the gateway or edge, where the real client address and a limit shared by all instances are available (listed in `TODO.md`).
 
 ## Consistency
 
@@ -678,7 +693,7 @@ mapping use JPA, and the schema is owned by Flyway migrations (Hibernate only va
 | No cache | Nothing measured needs one | Every browse reaches the database |
 | Keycloak | No password handling in this code | One more container to run |
 | Offset paging, fixed sort | Small catalogue, simple client | Slow for very deep pages |
-| In-memory per-user rate limit, IP limits left to Cloudflare | No extra system; the app only knows users, not real IPs | Not shared between instances |
+| No rate limit in the app | A limit needs the real client address and a count shared by all instances, which only a gateway has | An unprotected API until a gateway is in front |
 
 ## Splitting into two services later
 

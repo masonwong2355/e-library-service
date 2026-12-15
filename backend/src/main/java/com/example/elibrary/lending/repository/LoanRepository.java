@@ -15,8 +15,6 @@ import org.springframework.data.jpa.repository.Query;
 
 public interface LoanRepository extends JpaRepository<Loan, UUID> {
 
-    Optional<Loan> findByIdAndUserUuid(UUID id, UUID userUuid);
-
     /** One query for "this user's loan": the token's subject is resolved to the user inside it, not in a query of its own. */
     @Query(value = "select l.* from loan l join users u on u.user_uuid = l.user_uuid "
             + "where l.id = :id and u.subject = :subject", nativeQuery = true)

@@ -24,8 +24,8 @@ import { ApiError, borrow } from './api';
  */
 const UNSURE_MESSAGE = 'We could not confirm whether this went through. Press Borrow again: it is safe to retry.';
 
-/** What a failed borrow means for the key: see the comment on useBorrow. Exported for its test. */
-export function classify(e: unknown): { keepKey: boolean; unsure: boolean; message: string } {
+/** What a failed borrow means for the key: see the comment on useBorrow. */
+function classify(e: unknown): { keepKey: boolean; unsure: boolean; message: string } {
   if (!(e instanceof ApiError)) return { keepKey: true, unsure: true, message: UNSURE_MESSAGE };
   if (e.status === 401) {
     return { keepKey: true, unsure: false, message: 'Your session has ended. Sign in and press Borrow again.' };

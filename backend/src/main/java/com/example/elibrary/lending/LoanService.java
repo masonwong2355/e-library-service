@@ -23,8 +23,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -58,8 +56,6 @@ public class LoanService {
     public static final int MAX_ACTIVE_LOANS = 5;
     static final Duration IDEMPOTENCY_RETENTION = Duration.ofHours(24);
     private static final String BORROW = "BORROW";
-
-    private static final Logger log = LoggerFactory.getLogger(LoanService.class);
 
     private final LoanRepository loans;
     private final LicenceRepository licences;

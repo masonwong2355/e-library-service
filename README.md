@@ -114,8 +114,8 @@ Tests (JDK 21 and a running Docker daemon): `cd backend && ./mvnw verify`.
 ![Detailed system map: the reader signs in with Keycloak and uses the Next.js web app, which proxies /api to the Spring Boot backend. A shared layer validates tokens. Inside it, lending depends one way on catalog and content, and owns the overdue job and after-commit events. Data lives in PostgreSQL and a read-only folder of page images.](docs/architecture-detail.png)
 
 The thick line is the borrow path (one local transaction); the dotted line is the occasional fetch of Keycloak's signing keys.
-[docs/elibrary-architecture.html](docs/elibrary-architecture.html) adds the reasoning behind each decision and the two main flows;
-the simple diagram's source is [docs/architecture-simple.html](docs/architecture-simple.html).
+[docs/elibrary-architecture.html](https://masonwong2355.github.io/e-library-service/elibrary-architecture.html) adds the reasoning behind each decision and the two main flows;
+the simple diagram's source is [docs/architecture-simple.html](https://masonwong2355.github.io/e-library-service/architecture-simple.html).
 
 
 
@@ -194,7 +194,7 @@ Indexes, constraints and migrations in full: [docs/design.md](docs/design.md#dat
 
 ## APIs Design and Doc
 
-Full reference: [docs/api.html](docs/api.html) (open in a browser) and [docs/openapi.json](docs/openapi.json) (OpenAPI 3.1).
+Full reference: [docs/api.html](https://masonwong2355.github.io/e-library-service/api.html) (opens in the browser) and [docs/openapi.json](docs/openapi.json) (OpenAPI 3.1).
 
 
 
@@ -355,10 +355,10 @@ Everything in [docs/](docs/):
 | File | What it is |
 |---|---|
 | [design.md](docs/design.md) | The full design notes: database and migrations, content delivery in depth, consistency and reconciliation, caching and limits, trade-offs, splitting into two services |
-| [api.html](docs/api.html) | API reference with every error and example (self-contained; open in a browser) |
+| [api.html](https://masonwong2355.github.io/e-library-service/api.html) | API reference with every error and example (opens in the browser) |
 | [openapi.json](docs/openapi.json) | The same API as OpenAPI 3.1, for Postman or Swagger Editor; `OpenApiTest` keeps it in step with the code |
-| [elibrary-architecture.html](docs/elibrary-architecture.html) | The architecture walkthrough, with the reasoning behind each decision and the two main flows |
-| [architecture-simple.html](docs/architecture-simple.html) | Source of the simple architecture diagram in this README |
+| [elibrary-architecture.html](https://masonwong2355.github.io/e-library-service/elibrary-architecture.html) | The architecture walkthrough, with the reasoning behind each decision and the two main flows |
+| [architecture-simple.html](https://masonwong2355.github.io/e-library-service/architecture-simple.html) | Source of the simple architecture diagram in this README |
 | [architecture.png](docs/architecture.png) | The simple architecture diagram, as shown above |
 | [architecture-detail.png](docs/architecture-detail.png) | The detailed system map, as shown above |
 

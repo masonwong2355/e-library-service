@@ -51,19 +51,28 @@ class OpenApiTest extends IntegrationTest {
     }
 
     @Test
-    void documentsTheContentEndpointsAsBinaryPdfWithTheirErrors() throws Exception {
-        String book = "$.paths['/api/v1/loans/{id}/content'].get.responses";
-        String article = "$.paths['/api/v1/loans/{id}/articles/{articleId}/content'].get.responses";
+    void documentsTheReadingEndpointsAsMetadataAndPageImages() throws Exception {
+        String reading = "$.paths['/api/v1/loans/{id}/content'].get.responses";
+        String page = "$.paths['/api/v1/loans/{id}/pages/{pageNumber}'].get";
+        String article = "$.paths['/api/v1/loans/{id}/articles/{articleId}/pages/{pageNumber}'].get";
         mvc.perform(get("/v3/api-docs"))
-                .andExpect(jsonPath(book + "['200'].content['application/pdf'].schema.format").value("binary"))
-                .andExpect(jsonPath(book + "['206']").exists())
-                .andExpect(jsonPath(book + "['416']").exists())
-                .andExpect(jsonPath(book + "['401']").exists())
-                .andExpect(jsonPath(book + "['409'].content['application/problem+json'].examples.LOAN_NOT_ACTIVE").exists())
-                .andExpect(jsonPath(book + "['400'].content['application/problem+json'].examples.ARTICLE_REQUIRED").exists())
-                .andExpect(jsonPath(book + "['500'].content['application/problem+json'].examples.CONTENT_UNAVAILABLE").exists())
-                .andExpect(jsonPath(article + "['200'].content['application/pdf']").exists())
-                .andExpect(jsonPath(article + "['404'].content['application/problem+json'].examples.ARTICLE_NOT_FOUND").exists());
+                // What there is to read: JSON, with its errors, and no whole-document download anywhere in the API.
+                .andExpect(jsonPath(reading + "['200'].content['*/*'].schema").exists())
+                .andExpect(jsonPath(reading + "['401']").exists())
+                .andExpect(jsonPath(reading + "['409'].content['application/problem+json'].examples.LOAN_NOT_ACTIVE").exists())
+                .andExpect(jsonPath(reading + "['500'].content['application/problem+json'].examples.CONTENT_UNAVAILABLE").exists())
+                // One page: a binary image in either format, with every way it can fail.
+                .andExpect(jsonPath(page + ".responses['200'].content['image/webp'].schema.format").value("binary"))
+                .andExpect(jsonPath(page + ".responses['200'].content['image/png'].schema.format").value("binary"))
+                .andExpect(jsonPath(page + ".responses['404'].content['application/problem+json'].examples.PAGE_NOT_FOUND").exists())
+                .andExpect(jsonPath(page + ".responses['400'].content['application/problem+json'].examples['Invalid input']").exists())
+                .andExpect(jsonPath(page + ".responses['401']").exists())
+                .andExpect(jsonPath(page + ".responses['409'].content['application/problem+json'].examples.LOAN_NOT_ACTIVE").exists())
+                .andExpect(jsonPath(page + ".responses['500'].content['application/problem+json'].examples.CONTENT_UNAVAILABLE").exists())
+                .andExpect(jsonPath(page + ".parameters[?(@.name=='pageNumber')].schema.minimum").value(1))
+                .andExpect(jsonPath(article + ".responses['200'].content['image/webp']").exists())
+                .andExpect(jsonPath(article + ".responses['404'].content['application/problem+json'].examples.ARTICLE_NOT_FOUND").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/loans/{id}/articles/{articleId}/content']").doesNotExist());
     }
 
     @Test

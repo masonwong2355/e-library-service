@@ -4,24 +4,21 @@ import java.util.UUID;
 
 import org.springframework.stereotype.Service;
 
-import com.example.elibrary.catalog.api.Items.ContentRef;
+import com.example.elibrary.catalog.api.Items.PageRef;
 import com.example.elibrary.content.ContentStorage;
-import com.example.elibrary.lending.api.Loans.Document;
-import com.example.elibrary.shared.ApiException;
-import com.example.elibrary.shared.ErrorCode;
+import com.example.elibrary.lending.api.Loans.PageImage;
+import com.example.elibrary.lending.api.Loans.ReadingMetadata;
 
 /**
- * Hands a reader the document they have borrowed. It is deliberately not transactional.
+ * Hands a reader the pages of what they have borrowed. It is deliberately not transactional.
  *
- * <p>Deciding whether the reader may read, and finding the file's reference, is {@link LoanService}'s job and runs
- * in its own short transaction, which has ended by the time a file is opened here. The file's bytes are then written
- * to the client by Spring as the response goes out, with no database connection held. Only a reference that came
- * out of that decision is ever passed to the storage; the client never supplies one.
+ * <p>Deciding whether the reader may read, and working out where the page is, is {@link LoanService}'s job and runs in
+ * its own short transaction, which has ended by the time a file is opened here. The image's bytes are then written to
+ * the client by Spring as the response goes out, with no database connection held. Only a key that came out of that
+ * decision is ever passed to the storage; the client never supplies one.
  */
 @Service
 public class LoanContentService {
-
-    private static final String PDF = "application/pdf";
 
     private final LoanService loans;
     private final ContentStorage storage;
@@ -31,18 +28,20 @@ public class LoanContentService {
         this.storage = storage;
     }
 
-    public Document book(String subject, UUID loanId) {
-        return open(loans.bookContentRef(subject, loanId), "book.pdf");
+    /** Metadata only: it never touches the storage. */
+    public ReadingMetadata reading(String subject, UUID loanId) {
+        return loans.readingMetadata(subject, loanId);
     }
 
-    public Document article(String subject, UUID loanId, UUID articleId) {
-        return open(loans.articleContentRef(subject, loanId, articleId), "article.pdf");
+    public PageImage bookPage(String subject, UUID loanId, int pageNumber) {
+        return load(loans.bookPageRef(subject, loanId, pageNumber));
     }
 
-    private Document open(ContentRef ref, String filename) {
-        if (!PDF.equals(ref.contentType())) {
-            throw new ApiException(ErrorCode.CONTENT_UNAVAILABLE);
-        }
-        return new Document(storage.open(ref.objectKey()), PDF, filename);
+    public PageImage articlePage(String subject, UUID loanId, UUID articleId, int pageNumber) {
+        return load(loans.articlePageRef(subject, loanId, articleId, pageNumber));
+    }
+
+    private PageImage load(PageRef page) {
+        return new PageImage(storage.loadPage(page.objectKey()), page.mediaType());
     }
 }

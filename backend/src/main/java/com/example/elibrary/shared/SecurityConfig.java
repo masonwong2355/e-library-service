@@ -9,6 +9,8 @@ import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.server.resource.web.BearerTokenAuthenticationEntryPoint;
+import org.springframework.security.oauth2.server.resource.web.access.BearerTokenAccessDeniedHandler;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
 
@@ -28,7 +30,17 @@ class SecurityConfig {
                         .requestMatchers("/actuator/health/**", "/v3/api-docs/**", "/swagger-ui/**",
                                 "/swagger-ui.html", "/error").permitAll()
                         .anyRequest().authenticated())
-                .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))
+                // The bearer handlers set the status and the WWW-Authenticate header, which clients and proxies rely on;
+                // the body is added so a 401 or 403 looks like every other error.
+                .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults())
+                        .authenticationEntryPoint((request, response, exception) -> {
+                            new BearerTokenAuthenticationEntryPoint().commence(request, response, exception);
+                            ProblemJson.write(response, ErrorCode.UNAUTHORIZED);
+                        })
+                        .accessDeniedHandler((request, response, exception) -> {
+                            new BearerTokenAccessDeniedHandler().handle(request, response, exception);
+                            ProblemJson.write(response, ErrorCode.ACCESS_DENIED);
+                        }))
                 // Created here, not as a bean, so it only runs inside this chain.
                 .addFilterAfter(new RateLimitFilter(new RateLimiter(requestsPerMinute, clock)),
                         BearerTokenAuthenticationFilter.class)

@@ -88,8 +88,9 @@ class MigrationUpgradeTest {
         assertThat(jdbc.queryForList(sqlFile("db/catalog-orphans.sql"))).isEmpty();
     }
 
+    /** From before any file content (V4): the old text is kept, and the sample catalogue is pointed at the sample pages. */
     @Test
-    void contentMovesToFileReferencesAndNoTextIsLostOrMisattributed() {
+    void contentMovesToPageReferencesAndNoTextIsLostOrMisattributed() {
         DataSource dataSource = databaseAt("4");
         var jdbc = new JdbcTemplate(dataSource);
         // A book and an article someone wrote for real: their text is not the sample placeholder.
@@ -118,21 +119,60 @@ class MigrationUpgradeTest {
         assertThat(jdbc.queryForObject("select count(*) from information_schema.columns where table_name in ('book', 'article') "
                 + "and column_name = 'legacy_content' and is_nullable = 'YES'", Integer.class)).isEqualTo(2);
 
-        // The sample catalogue points at the sample files, by the keys the files are stored under.
-        assertThat(jdbc.queryForObject("select count(*) from book where object_key = 'books/' || item_id || '/v1/content.pdf' "
-                + "and content_type = 'application/pdf'", Integer.class)).isEqualTo(8);
-        assertThat(jdbc.queryForList("select object_key from article where journal_id = ? and object_key is not null "
+        // The sample catalogue points at the sample pages. The PDF reference V5 made is kept as legacy.
+        assertThat(jdbc.queryForObject("select count(*) from book where object_prefix = 'books/' || item_id || '/v1' "
+                + "and page_format = 'WEBP' and total_pages between 5 and 8 "
+                + "and legacy_object_key = 'books/' || item_id || '/v1/content.pdf'", Integer.class)).isEqualTo(8);
+        assertThat(jdbc.queryForList("select object_prefix from article where journal_id = ? and object_prefix is not null "
                 + "order by start_page", String.class, journal)).containsExactly(
-                        "journals/" + journal + "/articles/1/v1/content.pdf",
-                        "journals/" + journal + "/articles/2/v1/content.pdf",
-                        "journals/" + journal + "/articles/3/v1/content.pdf");
+                        "journals/" + journal + "/articles/1/v1",
+                        "journals/" + journal + "/articles/2/v1",
+                        "journals/" + journal + "/articles/3/v1");
 
-        // The rows someone wrote are not pointed at a sample file by mistake: no key, text kept, and the migration
+        // The rows someone wrote are not pointed at a sample page by mistake: no pages, text kept, and the migration
         // did not fail on them.
-        assertThat(jdbc.queryForObject("select object_key is null and content_type is null and legacy_content = "
-                + "'My own text, not a placeholder.' from book where item_id = ?", Boolean.class, customBook)).isTrue();
-        assertThat(jdbc.queryForObject("select object_key is null and legacy_content = 'Custom article text.' "
+        assertThat(jdbc.queryForObject("select object_prefix is null and total_pages is null and page_format is null "
+                + "and legacy_content = 'My own text, not a placeholder.' from book where item_id = ?", Boolean.class, customBook)).isTrue();
+        assertThat(jdbc.queryForObject("select object_prefix is null and legacy_content = 'Custom article text.' "
                 + "from article where id = ?", Boolean.class, customArticle)).isTrue();
+    }
+
+    /** From the version that served whole PDFs (V5): its references are kept as legacy, and nothing else is disturbed. */
+    @Test
+    void anUpgradeFromTheVersionThatServedPdfsKeepsItsReferencesAndEveryOtherRecord() {
+        DataSource dataSource = databaseAt("5");
+        var jdbc = new JdbcTemplate(dataSource);
+        // Someone attached a real PDF to a custom book under V5.
+        UUID custom = UUID.randomUUID();
+        jdbc.update("insert into catalog_item (id, item_type, title, description) values (?, 'BOOK', 'Attached PDF', 'd')", custom);
+        jdbc.update("insert into book (item_id, author, legacy_content, object_key, content_type) "
+                + "values (?, 'Me', 'text', 'uploads/mine.pdf', 'application/pdf')", custom);
+        UUID walden = jdbc.queryForObject("select item_id from book where object_key like 'books/%' order by item_id limit 1", UUID.class);
+        UUID user = jdbc.queryForObject("insert into users (subject, username) values ('s-5', 'reader') returning user_uuid", UUID.class);
+        UUID loan = UUID.randomUUID();
+        jdbc.update("insert into loan (id, user_uuid, item_id, borrowed_at, due_at) values (?, ?, ?, now(), now() + interval '14 days')",
+                loan, user, walden);
+        jdbc.update("update licence set available_licences = available_licences - 1 where item_id = ?", walden);
+        var loans = jdbc.queryForList("select * from loan order by id");
+        var licences = jdbc.queryForList("select * from licence order by item_id");
+        var users = jdbc.queryForList("select * from users order by user_uuid");
+
+        flyway(dataSource, null).migrate();
+
+        assertThat(jdbc.queryForObject("select legacy_object_key = 'uploads/mine.pdf' and legacy_content_type = 'application/pdf' "
+                + "and object_prefix is null and total_pages is null and page_format is null from book where item_id = ?",
+                Boolean.class, custom)).isTrue();
+        assertThat(jdbc.queryForObject("select count(*) from book where object_prefix is not null and legacy_object_key like 'books/%'",
+                Integer.class)).isEqualTo(8);
+        assertThat(jdbc.queryForObject("select count(*) from article where object_prefix is not null "
+                + "and legacy_object_key like 'journals/%'", Integer.class)).isEqualTo(18);
+        assertThat(jdbc.queryForList("select * from loan order by id")).isEqualTo(loans);
+        assertThat(jdbc.queryForList("select * from licence order by item_id")).isEqualTo(licences);
+        assertThat(jdbc.queryForList("select * from users order by user_uuid")).isEqualTo(users);
+        assertThat(jdbc.queryForObject("select count(*) from pg_constraint where conname in ('book_object_prefix_relative', "
+                + "'book_page_format_supported', 'book_total_pages_range', 'book_page_content_complete', "
+                + "'article_object_prefix_relative', 'article_page_format_supported', 'article_total_pages_range', "
+                + "'article_page_content_complete')", Integer.class)).isEqualTo(8);
     }
 
     @Test

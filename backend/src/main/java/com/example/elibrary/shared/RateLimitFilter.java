@@ -1,7 +1,5 @@
 package com.example.elibrary.shared;
 
-import static java.nio.charset.StandardCharsets.UTF_8;
-
 import java.io.IOException;
 import java.time.Duration;
 
@@ -47,12 +45,7 @@ class RateLimitFilter extends OncePerRequestFilter {
             chain.doFilter(request, response);
             return;
         }
-        ErrorCode code = ErrorCode.RATE_LIMITED;
-        response.setStatus(code.status().value());
         response.setHeader(HttpHeaders.RETRY_AFTER, String.valueOf((wait.toMillis() + 999) / 1000));
-        response.setContentType("application/problem+json");
-        response.setCharacterEncoding(UTF_8.name());
-        response.getWriter().write("{\"title\":\"%s\",\"status\":%d,\"detail\":\"%s\",\"code\":\"%s\"}".formatted(
-                code.status().getReasonPhrase(), code.status().value(), code.message(), code.name()));
+        ProblemJson.write(response, ErrorCode.RATE_LIMITED);
     }
 }

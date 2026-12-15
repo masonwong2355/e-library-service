@@ -1,102 +1,17 @@
 'use client';
 
 import { Alert, Button, Card, Group, Loader, Modal, Stack, Text } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { useCallback, useEffect, useState } from 'react';
 
-import { api, ApiError, fetchPdf, type JournalDetails, type Loan } from '@/lib/api';
+import { api, type Loan, type ReadingArticle, type ReadingMetadata } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 
-/** What to tell the reader for each way a request for a document can fail. */
-function explain(error: unknown): { message: string; signIn?: boolean; ended?: boolean } {
-  if (!(error instanceof ApiError)) {
-    return { message: 'We could not reach the server. Check your connection and try again.' };
-  }
-  switch (error.code) {
-    case 'LOAN_NOT_ACTIVE':
-      return { message: 'This loan has ended. Borrow it again to keep reading.', ended: true };
-    case 'LOAN_NOT_FOUND':
-      return { message: 'This loan could not be found.', ended: true };
-    case 'ARTICLE_NOT_FOUND':
-      return { message: 'That article is not part of this loan.' };
-    case 'CONTENT_UNAVAILABLE':
-      return { message: 'This document is not available right now. Please try again later.' };
-    case 'SESSION_EXPIRED':
-      return { message: 'Your session has expired.', signIn: true };
-    default:
-      return error.status === 401
-        ? { message: 'Your session has expired.', signIn: true }
-        : { message: error.message };
-  }
-}
+import { explain, PageReader } from './page-reader';
 
-type View =
-  | { status: 'loading' }
-  | { status: 'ready'; url: string }
-  | { status: 'error'; message: string; signIn?: boolean };
-
-/**
- * Shows one PDF. The file is fetched with the user's token and shown from an object URL. The URL is released when the
- * document is replaced, when the reader is closed or unmounted, and when the user signs out, so it does not leak.
- */
-function PdfPane({ title, load, onEnded }: { title: string; load: () => Promise<Blob>; onEnded: () => void }) {
-  const { username, login } = useAuth();
-  const [view, setView] = useState<View>({ status: 'loading' });
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    let cancelled = false;
-    let objectUrl: string | undefined;
-    setView({ status: 'loading' });
-    load()
-      .then((blob) => {
-        if (cancelled) return;
-        objectUrl = URL.createObjectURL(blob);
-        setView({ status: 'ready', url: objectUrl });
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        const { message, signIn, ended } = explain(error);
-        setView({ status: 'error', message, signIn });
-        if (ended) onEnded();
-      });
-    return () => {
-      cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [load, attempt, onEnded]);
-
-  // Signing out ends the session: drop the document at once.
-  useEffect(() => {
-    if (!username) setView({ status: 'loading' });
-  }, [username]);
-
-  if (view.status === 'loading') return <Group justify="center" p="xl"><Loader /></Group>;
-  if (view.status === 'error') {
-    return (
-      <Stack>
-        <Alert color="red">{view.message}</Alert>
-        <Group>
-          {view.signIn ? <Button onClick={login}>Sign in</Button> : <Button variant="default" onClick={() => setAttempt((n) => n + 1)}>Try again</Button>}
-        </Group>
-      </Stack>
-    );
-  }
-  return <iframe src={view.url} title={title} style={{ width: '100%', height: '75vh', border: 0 }} />;
-}
-
-/** The articles of a journal on loan. They are public metadata, so this is the ordinary journal endpoint. */
-function ArticleList({ journalId, onPick }: { journalId: string; onPick: (article: JournalDetails['articles'][number]) => void }) {
-  const [articles, setArticles] = useState<JournalDetails['articles']>();
-  const [error, setError] = useState<string>();
-
-  useEffect(() => {
-    api<JournalDetails>(`/journals/${encodeURIComponent(journalId)}`)
-      .then((journal) => setArticles(journal.articles))
-      .catch((e: Error) => setError(e.message));
-  }, [journalId]);
-
-  if (error) return <Alert color="red">{error}</Alert>;
-  if (!articles) return <Group justify="center" p="xl"><Loader /></Group>;
+/** The articles of a journal on loan. Choosing one opens it in the same reader that a book uses. */
+function ArticleList({ articles, onPick }: { articles: ReadingArticle[]; onPick: (article: ReadingArticle) => void }) {
+  if (articles.length === 0) return <Text c="dimmed">This journal has no articles ready to read yet.</Text>;
   return (
     <Stack>
       <Text size="sm" c="dimmed">Choose an article to read.</Text>
@@ -105,7 +20,7 @@ function ArticleList({ journalId, onPick }: { journalId: string; onPick: (articl
           <Group justify="space-between" wrap="nowrap">
             <div>
               <Text fw={600}>{article.title}</Text>
-              <Text size="sm" c="dimmed">{article.authors} · from page {article.startPage}</Text>
+              <Text size="sm" c="dimmed">{article.authors} · {article.totalPages} pages</Text>
             </div>
             <Button onClick={() => onPick(article)}>Read</Button>
           </Group>
@@ -116,36 +31,82 @@ function ArticleList({ journalId, onPick }: { journalId: string; onPick: (articl
 }
 
 /**
- * Opens a loan for reading. A book opens straight into the reader. A journal first lists its articles, and the one
- * the user picks opens in the reader. The reader asks for a document by loan (and article) and never by file.
+ * Opens a loan for reading. It asks the server what there is to read: a book opens straight into the page reader, and
+ * a journal first lists its articles, and the one the user picks opens in the same reader. The reader asks for pages by
+ * loan (and article) and page number, and never by file.
  */
 export function LoanReader({ loan, onClose, onLoanEnded }: { loan: Loan | undefined; onClose: () => void; onLoanEnded: () => void }) {
-  const [article, setArticle] = useState<JournalDetails['articles'][number]>();
-
-  // A different loan starts from its own beginning.
-  useEffect(() => setArticle(undefined), [loan?.id]);
+  const { username } = useAuth();
+  const small = useMediaQuery('(max-width: 48em)');
+  const [reading, setReading] = useState<ReadingMetadata>();
+  const [problem, setProblem] = useState<{ message: string; ended?: boolean }>();
+  const [article, setArticle] = useState<ReadingArticle>();
 
   const loanId = loan?.id;
-  const loadBook = useCallback(() => fetchPdf(`/loans/${loanId}/content`), [loanId]);
-  const loadArticle = useCallback(
-    () => fetchPdf(`/loans/${loanId}/articles/${article?.id}/content`),
-    [loanId, article?.id],
-  );
+  useEffect(() => {
+    setReading(undefined);
+    setProblem(undefined);
+    setArticle(undefined);
+    if (!loanId) return;
+    let stale = false;
+    api<ReadingMetadata>(`/loans/${loanId}/content`)
+      .then((result) => { if (!stale) setReading(result); })
+      .catch((error: unknown) => {
+        if (stale) return;
+        const { message, ended } = explain(error);
+        setProblem({ message, ended });
+        if (ended) onLoanEnded();
+      });
+    return () => { stale = true; };
+  }, [loanId, onLoanEnded]);
 
-  const title = article ? `${loan?.itemTitle}: ${article.title}` : loan?.itemTitle;
-  const subtitle = loan ? `Due ${new Date(loan.dueAt).toLocaleDateString()}` : '';
+  // Signing out closes the reader.
+  useEffect(() => {
+    if (!username && loan) onClose();
+  }, [username, loan, onClose]);
+
+  const back = useCallback(() => setArticle(undefined), []);
+  const title = article && reading ? `${reading.title}: ${article.title}` : reading?.title ?? loan?.itemTitle;
 
   return (
-    <Modal opened={!!loan} onClose={onClose} title={title} size="xl">
+    <Modal opened={!!loan} onClose={onClose} title={title} size="xl" fullScreen={!!small} padding={small ? 'sm' : 'md'}>
       {loan && (
         <Stack>
-          <Group justify="space-between">
-            <Text size="sm" c="dimmed">{subtitle}</Text>
-            {article && <Button variant="subtle" size="xs" onClick={() => setArticle(undefined)}>Back to articles</Button>}
-          </Group>
-          {loan.kind === 'BOOK' && <PdfPane title={title ?? 'Book'} load={loadBook} onEnded={onLoanEnded} />}
-          {loan.kind === 'JOURNAL' && !article && <ArticleList journalId={loan.itemId} onPick={setArticle} />}
-          {loan.kind === 'JOURNAL' && article && <PdfPane title={title ?? 'Article'} load={loadArticle} onEnded={onLoanEnded} />}
+          {problem && <Alert color={problem.ended ? 'orange' : 'red'}>{problem.message}</Alert>}
+          {!reading && !problem && <Group justify="center" p="xl"><Loader aria-label="Opening" /></Group>}
+          {reading?.kind === 'BOOK' && reading.totalPages && (
+            <PageReader
+              key={reading.loanId}
+              title={reading.title}
+              byline={reading.author}
+              dueAt={reading.dueAt}
+              totalPages={reading.totalPages}
+              pagesPath={`/loans/${reading.loanId}/pages`}
+              onEnded={onLoanEnded}
+              onClose={onClose}
+            />
+          )}
+          {reading?.kind === 'JOURNAL' && !article && (
+            <>
+              <Text size="sm" c="dimmed">{reading.title} · Due {new Date(reading.dueAt).toLocaleDateString()}</Text>
+              <ArticleList articles={reading.articles ?? []} onPick={setArticle} />
+            </>
+          )}
+          {reading?.kind === 'JOURNAL' && article && (
+            <>
+              <Group><Button variant="subtle" size="xs" onClick={back}>Back to articles</Button></Group>
+              <PageReader
+                key={article.id}
+                title={article.title}
+                byline={article.authors}
+                dueAt={reading.dueAt}
+                totalPages={article.totalPages}
+                pagesPath={`/loans/${reading.loanId}/articles/${article.id}/pages`}
+                onEnded={onLoanEnded}
+                onClose={onClose}
+              />
+            </>
+          )}
         </Stack>
       )}
     </Modal>

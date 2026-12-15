@@ -84,6 +84,7 @@ class CatalogApiTest extends IntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.title").value("Walden"))
                 .andExpect(jsonPath("$.content").doesNotExist())
+                .andExpect(jsonPath("$.totalPages").doesNotExist())     // how long a book is, is told to its reader
                 .andExpect(jsonPath("$.availableLicences").doesNotExist());
     }
 
@@ -96,8 +97,9 @@ class CatalogApiTest extends IntegrationTest {
             String body = mvc.perform(get(url)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
 
             assertThat(body).as(url)
-                    .doesNotContain("objectKey").doesNotContain("object_key").doesNotContain("contentType")
-                    .doesNotContain("content_type").doesNotContain(".pdf").doesNotContain("v1/content")
+                    .doesNotContain("objectKey").doesNotContain("objectPrefix").doesNotContain("object_")
+                    .doesNotContain("pageFormat").doesNotContain("page_format").doesNotContain("total_pages")
+                    .doesNotContain(".webp").doesNotContain(".png").doesNotContain(".pdf").doesNotContain("v1/")
                     .doesNotContain("sample-content").doesNotContain("/books/");
         }
     }

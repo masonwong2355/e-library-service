@@ -4,6 +4,7 @@ import static com.example.elibrary.shared.ErrorCode.BOOK_NOT_FOUND;
 import static com.example.elibrary.shared.ErrorCode.ARTICLE_NOT_FOUND;
 import static com.example.elibrary.shared.ErrorCode.CONTENT_UNAVAILABLE;
 import static com.example.elibrary.shared.ErrorCode.JOURNAL_NOT_FOUND;
+import static com.example.elibrary.shared.ErrorCode.PAGE_NOT_FOUND;
 
 import java.util.Collection;
 import java.util.List;
@@ -19,7 +20,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.example.elibrary.catalog.api.Books.BookDetails;
 import com.example.elibrary.catalog.api.Books.BookSummary;
-import com.example.elibrary.catalog.api.Items.ContentRef;
+import com.example.elibrary.catalog.api.Items.PageFormat;
+import com.example.elibrary.catalog.api.Items.PageRef;
+import com.example.elibrary.catalog.api.Items.ReadableArticle;
+import com.example.elibrary.catalog.api.Items.ReadableBook;
 import com.example.elibrary.catalog.api.Items.ItemKind;
 import com.example.elibrary.catalog.api.Items.ItemLabel;
 import com.example.elibrary.catalog.api.Journals.ArticleSummary;
@@ -32,7 +36,7 @@ import com.example.elibrary.catalog.repository.CatalogItemRepository;
 import com.example.elibrary.shared.ApiException;
 
 /**
- * The module's front door. It knows what exists, and where each item's file is, and says nothing about who may
+ * The module's front door. It knows what exists, and where each item's pages are, and says nothing about who may
  * borrow or read it, so everything here is read-only. It never opens a file: that is the content storage's job.
  */
 @Service
@@ -96,29 +100,53 @@ public class CatalogService {
     }
 
     /**
-     * Where a book's file is. This says nothing about who may read it: callers must already have checked that the
-     * reader holds an active loan, and the reference must go no further than the content storage.
+     * What a reader of a book on loan is told: its title, author and number of pages. A book that has no pages yet
+     * cannot be read, however valid the loan is.
      */
-    public ContentRef bookContent(UUID bookId) {
-        var row = books.findContentRefById(bookId).orElseThrow(() -> new ApiException(BOOK_NOT_FOUND));
-        return contentRef(row.getObjectKey(), row.getContentType());
+    public ReadableBook readableBook(UUID bookId) {
+        var row = books.findReadingById(bookId).orElseThrow(() -> new ApiException(BOOK_NOT_FOUND));
+        if (row.getTotalPages() == null) {
+            throw new ApiException(CONTENT_UNAVAILABLE);
+        }
+        return new ReadableBook(row.getTitle(), row.getAuthor(), row.getTotalPages());
+    }
+
+    /** The readable articles of a journal with their page counts, from one query. Articles with no pages are left out. */
+    public List<ReadableArticle> readableArticles(UUID journalId) {
+        return articles.findReadableByJournalId(journalId).stream()
+                .map(row -> new ReadableArticle(row.getId(), row.getTitle(), row.getAuthors(), row.getTotalPages()))
+                .toList();
     }
 
     /**
-     * Where an article's file is, but only if the article belongs to this journal. An article of another journal is
-     * reported as not found, exactly like one that does not exist.
+     * Where one page of a book is. The page number is checked against the book's page count before any path is made,
+     * and the path is made only from the trusted prefix, the number and the format. This says nothing about who may
+     * read: callers must already have checked that the reader holds an active loan, and the reference must go no
+     * further than the content storage.
      */
-    public ContentRef articleContent(UUID journalId, UUID articleId) {
-        var row = articles.findContentRef(articleId, journalId).orElseThrow(() -> new ApiException(ARTICLE_NOT_FOUND));
-        return contentRef(row.getObjectKey(), row.getContentType());
+    public PageRef bookPage(UUID bookId, int pageNumber) {
+        var row = books.findPagesById(bookId).orElseThrow(() -> new ApiException(BOOK_NOT_FOUND));
+        return pageRef(row.getObjectPrefix(), row.getTotalPages(), row.getPageFormat(), pageNumber);
     }
 
-    /** An item that has no file attached yet cannot be read, however valid the loan is. */
-    private static ContentRef contentRef(String objectKey, String contentType) {
-        if (objectKey == null || contentType == null) {
-            throw new ApiException(CONTENT_UNAVAILABLE);
+    /**
+     * Where one page of an article is, but only if the article belongs to this journal. An article of another journal
+     * is reported as not found, exactly like one that does not exist.
+     */
+    public PageRef articlePage(UUID journalId, UUID articleId, int pageNumber) {
+        var row = articles.findPages(articleId, journalId).orElseThrow(() -> new ApiException(ARTICLE_NOT_FOUND));
+        return pageRef(row.getObjectPrefix(), row.getTotalPages(), row.getPageFormat(), pageNumber);
+    }
+
+    private static PageRef pageRef(String prefix, Integer totalPages, PageFormat format, int pageNumber) {
+        if (prefix == null || totalPages == null || format == null) {
+            throw new ApiException(CONTENT_UNAVAILABLE);              // no pages have been prepared for it
         }
-        return new ContentRef(objectKey, contentType);
+        if (pageNumber < 1 || pageNumber > totalPages) {
+            throw new ApiException(PAGE_NOT_FOUND);
+        }
+        // page-0003.webp: the number is zero-padded to four digits, and the extension comes from the format.
+        return new PageRef("%s/page-%04d.%s".formatted(prefix, pageNumber, format.extension()), format.mediaType());
     }
 
     /** A lower-cased LIKE pattern in which the user's own % and _ are plain characters. */

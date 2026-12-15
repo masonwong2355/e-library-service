@@ -2,8 +2,12 @@ package com.example.elibrary.catalog.model;
 
 import java.util.UUID;
 
+import com.example.elibrary.catalog.api.Items.PageFormat;
+
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
@@ -13,7 +17,7 @@ import jakarta.persistence.Table;
 
 /**
  * What is specific to a book; the shared metadata is on its {@link CatalogItem}, which has the same id. The book's
- * text is not in the database: {@code objectKey} says which file holds it.
+ * pages are not in the database: {@code objectPrefix}, {@code totalPages} and {@code pageFormat} say where they are.
  */
 @Entity
 @Table(name = "book")
@@ -29,11 +33,16 @@ public class Book {
 
     private String author;
 
-    @Column(name = "object_key")
-    private String objectKey;
+    /** Where the pages are, relative to the storage root. All three are set together or none are. */
+    @Column(name = "object_prefix")
+    private String objectPrefix;
 
-    @Column(name = "content_type")
-    private String contentType;
+    @Column(name = "total_pages")
+    private Integer totalPages;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "page_format")
+    private PageFormat pageFormat;
 
     protected Book() {
     }

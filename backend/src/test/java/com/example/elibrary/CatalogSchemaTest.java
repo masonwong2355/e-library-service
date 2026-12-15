@@ -120,44 +120,78 @@ class CatalogSchemaTest extends IntegrationTest {
         assertThat(itemsWithoutSubtype()).isEmpty();
     }
 
-    // ------------------------------------------------ where a file is recorded
+    // ------------------------------------------------ where the pages are recorded
 
     @Test
-    void anObjectKeyMustBeAPlainRelativeKey() {
-        UUID item = catalogItem("BOOK", "Keyed");
+    void anObjectPrefixMustBeAPlainRelativePath() {
+        UUID item = catalogItem("BOOK", "Prefixed");
         insertBook(item);
-        String good = "books/" + item + "/v1/content.pdf";
 
-        for (String bad : List.of("/etc/passwd", "../x.pdf", "a/../b.pdf", "a/./b.pdf", "a/..", "a//b.pdf", "a/b/",
-                "http://host/a.pdf", "C:/a.pdf", "a b.pdf", "a\\b.pdf", ".hidden/x.pdf", "x?sig=1.pdf")) {
-            assertRejected(() -> setReference(item, bad, "application/pdf"));
+        for (String bad : List.of("/etc/passwd", "../x", "a/../b", "a/./b", "a/..", "a//b", "a/b/", "http://host/a", "C:/a",
+                "a b", "a\\b", ".hidden/x", "x?sig=1", "")) {
+            assertRejected(() -> setPages(item, bad, 3, "WEBP"));
         }
-        setReference(item, good, "application/pdf");   // and a good one is accepted
+        setPages(item, "books/" + item + "/v1", 3, "WEBP");      // and a good one is accepted
     }
 
     @Test
-    void aReferenceNeedsBothAKeyAndASupportedContentType() {
-        UUID item = catalogItem("BOOK", "Typed");
+    void thePageCountMustBePositiveAndFitTheFourDigitFileName() {
+        UUID item = catalogItem("BOOK", "Counted");
         insertBook(item);
 
-        assertRejected(() -> setReference(item, "books/x/v1/content.pdf", "text/html"));
-        assertRejected(() -> setReference(item, "books/x/v1/content.pdf", null));
-        assertRejected(() -> setReference(item, null, "application/pdf"));
-        setReference(item, null, null);                // no file attached yet is allowed
+        for (int bad : new int[] { 0, -1, 10000 }) {
+            assertRejected(() -> setPages(item, "books/x/v1", bad, "WEBP"));
+        }
+        setPages(item, "books/x/v1", 1, "WEBP");
+        setPages(item, "books/x/v1", 9999, "PNG");
     }
 
     @Test
-    void articlesFollowTheSameRule() {
+    void thePageFormatMustBeASupportedImageFormat() {
+        UUID item = catalogItem("BOOK", "Formatted");
+        insertBook(item);
+
+        for (String bad : List.of("PDF", "JPEG", "GIF", "webp", "SVG", "")) {
+            assertRejected(() -> setPages(item, "books/x/v1", 3, bad));
+        }
+    }
+
+    @Test
+    void thePrefixThePageCountAndTheFormatAreSetTogetherOrNotAtAll() {
+        UUID item = catalogItem("BOOK", "Together");
+        insertBook(item);
+
+        assertRejected(() -> setPages(item, "books/x/v1", null, "WEBP"));
+        assertRejected(() -> setPages(item, "books/x/v1", 3, null));
+        assertRejected(() -> setPages(item, null, 3, "WEBP"));
+        assertRejected(() -> setPages(item, null, null, "WEBP"));
+        setPages(item, null, null, null);              // no pages prepared yet is allowed
+    }
+
+    @Test
+    void articlesFollowTheSameRules() {
         UUID journal = journalWithLicences(1);
         UUID article = articleIds(journal).get(0);
 
-        assertRejected(() -> jdbc.update("update article set object_key = '/abs.pdf' where id = ?", article));
-        assertRejected(() -> jdbc.update("update article set object_key = '../x.pdf' where id = ?", article));
-        assertRejected(() -> jdbc.update("update article set content_type = 'image/png' where id = ?", article));
+        assertRejected(() -> jdbc.update("update article set object_prefix = '/abs' where id = ?", article));
+        assertRejected(() -> jdbc.update("update article set object_prefix = '../x' where id = ?", article));
+        assertRejected(() -> jdbc.update("update article set total_pages = 0 where id = ?", article));
+        assertRejected(() -> jdbc.update("update article set page_format = 'PDF' where id = ?", article));
+        assertRejected(() -> jdbc.update("update article set page_format = null where id = ?", article));
     }
 
-    private void setReference(UUID book, String key, String contentType) {
-        jdbc.update("update book set object_key = ?, content_type = ? where item_id = ?", key, contentType, book);
+    /** The database stores a reference, never an image: there is no column that could hold one. */
+    @Test
+    void thereIsNoColumnThatCouldHoldAnImage() {
+        assertThat(jdbc.queryForList("select column_name from information_schema.columns where table_name in ('book', 'article') "
+                + "and data_type in ('bytea', 'oid')", String.class)).isEmpty();
+        assertThat(jdbc.queryForObject("select count(*) from information_schema.tables where table_name like '%page%'",
+                Integer.class)).as("no table with a row per page").isZero();
+    }
+
+    private void setPages(UUID book, String prefix, Integer pages, String format) {
+        jdbc.update("update book set object_prefix = ?, total_pages = ?, page_format = ? where item_id = ?",
+                prefix, pages, format, book);
     }
 
     // ------------------------------------------------ helpers

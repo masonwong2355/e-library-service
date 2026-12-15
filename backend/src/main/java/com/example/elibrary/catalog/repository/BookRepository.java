@@ -9,11 +9,12 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 
 import com.example.elibrary.catalog.api.Items.ItemKind;
+import com.example.elibrary.catalog.api.Items.PageFormat;
 import com.example.elibrary.catalog.model.Book;
 
 /**
- * Lists and details select only the columns they show (projections). The reference to a book's file is read on
- * its own, only when a reader with a loan asks for the book. Sorting is part of each query, so callers pass an
+ * Lists and details select only the columns they show (projections). The reference to a book's pages is read on
+ * its own, only when a reader with a loan asks for them. Sorting is part of each query, so callers pass an
  * unsorted page request.
  */
 public interface BookRepository extends JpaRepository<Book, UUID> {
@@ -81,13 +82,30 @@ public interface BookRepository extends JpaRepository<Book, UUID> {
             """)
     Optional<DetailsRow> findDetailsById(UUID id);
 
-    /** Where the book's file is. The file itself is never read here. */
-    interface ContentRow {
-        String getObjectKey();
+    /** What a reader of a book on loan is shown. The totals are null for a book that has no pages yet. */
+    interface ReadingRow {
+        String getTitle();
 
-        String getContentType();
+        String getAuthor();
+
+        Integer getTotalPages();
     }
 
-    @Query("select b.objectKey as objectKey, b.contentType as contentType from Book b where b.id = :id")
-    Optional<ContentRow> findContentRefById(UUID id);
+    @Query("""
+            select i.title as title, b.author as author, b.totalPages as totalPages
+            from Book b join b.item i where b.id = :id
+            """)
+    Optional<ReadingRow> findReadingById(UUID id);
+
+    /** Where the book's pages are. Read only when a reader asks for a page. */
+    interface PagesRow {
+        String getObjectPrefix();
+
+        Integer getTotalPages();
+
+        PageFormat getPageFormat();
+    }
+
+    @Query("select b.objectPrefix as objectPrefix, b.totalPages as totalPages, b.pageFormat as pageFormat from Book b where b.id = :id")
+    Optional<PagesRow> findPagesById(UUID id);
 }

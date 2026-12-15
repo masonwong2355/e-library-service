@@ -1,0 +1,8 @@
+{
+  "name": "elibrary-sample-content",
+  "private": true,
+  "type": "module",
+  "description": "Offline tool that renders the sample catalogue's pages into ../sample-content. The images are committed; this is only for regenerating them.",
+  "scripts": { "generate": "node generate-sample-pages.mjs" },
+  "devDependencies": { "playwright-core": "^1.49.0" }
+}

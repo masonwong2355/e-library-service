@@ -41,9 +41,9 @@ class CatalogQueriesTest extends IntegrationTest {
 
         // Browsing reads metadata only: never a file reference, and never any of the old text.
         assertThat(SqlRecorder.statements()).isNotEmpty()
-                .noneMatch(sql -> sql.toLowerCase().contains("object_key"))
-                .noneMatch(sql -> sql.toLowerCase().contains("content_type"))
-                .noneMatch(sql -> sql.toLowerCase().contains("legacy_content"));
+                .noneMatch(sql -> sql.toLowerCase().contains("object_prefix"))
+                .noneMatch(sql -> sql.toLowerCase().contains("page_format"))
+                .noneMatch(sql -> sql.toLowerCase().contains("legacy_"));
     }
 
     /** The three paths are different queries on purpose; this checks each one is the shape it is meant to be. */
@@ -84,18 +84,40 @@ class CatalogQueriesTest extends IntegrationTest {
                         ItemKind.JOURNAL, ItemKind.JOURNAL);
         var catalogQueries = SqlRecorder.statements().stream().filter(sql -> sql.contains("catalog_item")).toList();
         assertThat(catalogQueries).hasSize(1);
-        assertThat(catalogQueries.get(0).toLowerCase()).doesNotContain("description").doesNotContain("object_key");
+        assertThat(catalogQueries.get(0).toLowerCase()).doesNotContain("description").doesNotContain("object_prefix");
     }
 
     @Test
-    void theFileReferenceIsReadOnlyWhenAReaderWithALoanAsksForTheContent() {
+    void thePageReferenceIsReadOnlyWhenAReaderAsksForAPage() {
         UUID book = bookWithLicences(2);
         String subject = UUID.randomUUID().toString();
         UUID loanId = loans.borrow(new User(subject, null), book, null).id();
+
+        SqlRecorder.clear();
+        loanContent.reading(subject, loanId);
+        assertThat(SqlRecorder.statements()).noneMatch(sql -> sql.toLowerCase().contains("object_prefix"));
+
+        SqlRecorder.clear();
+        loanContent.bookPage(subject, loanId, 1);
+        assertThat(SqlRecorder.statements()).anyMatch(sql -> sql.toLowerCase().contains("object_prefix"));
+    }
+
+    /** However many articles a journal has, listing them for a reader is one query on article, not one per article. */
+    @Test
+    void listingAJournalsArticlesIsOneQueryNoMatterHowManyThereAre() {
+        UUID journal = journalWithLicences(2);
+        for (int position = 3; position <= 14; position++) {
+            jdbc.update("insert into article (journal_id, title, authors, abstract, object_prefix, total_pages, page_format, start_page) "
+                    + "values (?, 'Article ' || ?, 'Test', 'Test', ?, 2, 'PNG', ?)",
+                    journal, position, "journals/" + journal + "/articles/" + position + "/v1", position * 10);
+        }
+        String subject = UUID.randomUUID().toString();
+        UUID loanId = loans.borrow(new User(subject, null), journal, null).id();
         SqlRecorder.clear();
 
-        loanContent.book(subject, loanId);
+        var reading = loanContent.reading(subject, loanId);
 
-        assertThat(SqlRecorder.statements()).anyMatch(sql -> sql.toLowerCase().contains("object_key"));
+        assertThat(reading.articles()).hasSize(14);
+        assertThat(SqlRecorder.statements().stream().filter(sql -> sql.toLowerCase().contains("from article")).count()).isOne();
     }
 }

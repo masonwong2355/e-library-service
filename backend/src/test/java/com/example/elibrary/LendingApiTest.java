@@ -32,14 +32,16 @@ class LendingApiTest extends IntegrationTest {
         mvc.perform(get("/api/v1/loans").with(user(alice)))
                 .andExpect(jsonPath("$.content[0].itemTitle").value("A Tale of Tests"))
                 .andExpect(jsonPath("$.content[0].kind").value("BOOK"));
-        // The PDF itself is covered in depth by ContentApiTest; here only that a book on loan can be read, and not after.
+        // Reading is covered in depth by ContentApiTest; here only that a book on loan can be read, and not after.
         mvc.perform(get("/api/v1/loans/{id}/content", loanId).with(user(alice)))
-                .andExpect(status().isOk()).andExpect(content().contentType("application/pdf"));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalPages").value(3));
+        mvc.perform(get("/api/v1/loans/{id}/pages/1", loanId).with(user(alice)))
+                .andExpect(status().isOk()).andExpect(content().contentType("image/png"));
 
         mvc.perform(post("/api/v1/loans/{id}/return", loanId).with(user(alice))).andExpect(status().isOk());
 
         mvc.perform(get("/api/v1/loans").with(user(alice))).andExpect(jsonPath("$.content.length()").value(0));
-        mvc.perform(get("/api/v1/loans/{id}/content", loanId).with(user(alice)))
+        mvc.perform(get("/api/v1/loans/{id}/pages/1", loanId).with(user(alice)))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("LOAN_NOT_ACTIVE"));
         mvc.perform(post("/api/v1/loans/{id}/return", loanId).with(user(alice))).andExpect(status().isConflict());
         assertThat(availableLicences(book)).isEqualTo(5);

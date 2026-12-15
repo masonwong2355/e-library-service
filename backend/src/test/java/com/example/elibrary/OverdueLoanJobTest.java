@@ -81,6 +81,28 @@ class OverdueLoanJobTest extends IntegrationTest {
     }
 
     /** n loans on n different books, each overdue by a different amount: the first returned is the oldest. */
+    /** Dropping old idempotency keys is housekeeping: if it breaks, the loans that are due must still be returned. */
+    @Test
+    void aFailureCleaningUpIdempotencyKeysDoesNotStopOverdueLoansBeingReturned() {
+        UUID loan = overdueLoans(1).get(0);
+        jdbc.execute("create or replace function fail_key_purge() returns trigger language plpgsql "
+                + "as $$ begin raise exception 'simulated failure'; end $$");
+        jdbc.execute("create trigger fail_key_purge before delete on idempotency_key for each statement "
+                + "execute function fail_key_purge()");
+        OverdueLoanJob.Result result;
+        try {
+            result = job.run(500, 5);
+        } finally {
+            jdbc.execute("drop trigger fail_key_purge on idempotency_key");
+            jdbc.execute("drop function fail_key_purge()");
+        }
+
+        assertThat(result.closed()).isEqualTo(1);
+        assertThat(result.failed()).isZero();
+        assertThat(isClosed(loan)).isTrue();
+        assertThat(reconciliation()).isEmpty();
+    }
+
     private List<UUID> overdueLoans(int n) {
         var ids = new ArrayList<UUID>();
         for (int i = 0; i < n; i++) {

@@ -1,11 +1,15 @@
 package com.example.elibrary.lending.api;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 import com.example.elibrary.catalog.api.Items.ItemKind;
 
 import org.springframework.core.io.Resource;
+
+import com.example.elibrary.catalog.api.Items.ReadableArticle;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 
@@ -35,7 +39,16 @@ public final class Loans {
     public record Availability(int totalLicences, int availableLicences) {
     }
 
-    /** A document the reader may read: an open handle to its bytes, which are streamed and never held in memory. */
-    public record Document(Resource resource, String contentType, String filename) {
+    /**
+     * What a reader needs to start reading a loan: for a book its title, author and number of pages; for a journal its
+     * title and its articles, each with its own number of pages. It says nothing about where any file is.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ReadingMetadata(UUID loanId, UUID itemId, ItemKind kind, String title, String author,
+            Integer totalPages, Instant dueAt, List<ReadableArticle> articles) {
+    }
+
+    /** One page of a loan: an open handle to its image, which is streamed and never held in memory, and its media type. */
+    public record PageImage(Resource resource, String mediaType) {
     }
 }

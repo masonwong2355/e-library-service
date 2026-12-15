@@ -43,7 +43,12 @@ public class OverdueLoanJob {
 
     /** One run, with the page size and the cap given, so tests can use small numbers. */
     public Result run(int batchSize, int maxBatches) {
-        loans.purgeIdempotencyKeys();
+        // Housekeeping, not the job's purpose: if it fails, the overdue loans are still returned.
+        try {
+            loans.purgeIdempotencyKeys();
+        } catch (RuntimeException e) {
+            log.atError().setCause(e).log("Could not purge expired idempotency keys");
+        }
         int closed = 0;
         int failed = 0;
         boolean moreRemain = false;

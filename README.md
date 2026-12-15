@@ -9,7 +9,7 @@ Java 21, Spring Boot 4, PostgreSQL, Keycloak, and a small Next.js front end.
 2. **Read four files:**
    - [`LoanService`](backend/src/main/java/com/example/elibrary/lending/LoanService.java): the lending rules.
    - [`LicenceRepository`](backend/src/main/java/com/example/elibrary/lending/repository/LicenceRepository.java): how the last licence cannot be lent twice.
-   - [`LoanContentService`](backend/src/main/java/com/example/elibrary/lending/LoanContentService.java) and [`LocalContentStorage`](backend/src/main/java/com/example/elibrary/content/local/LocalContentStorage.java): how a borrowed PDF reaches the reader, and how the file is kept safe (see [Content delivery](#content-delivery)).
+   - [`LoanContentService`](backend/src/main/java/com/example/elibrary/lending/LoanContentService.java) and [`LocalContentStorage`](backend/src/main/java/com/example/elibrary/content/local/LocalContentStorage.java): how a borrowed page reaches the reader, and how the file is kept safe (see [Content delivery](#content-delivery)).
    - [`LendingRulesTest`](backend/src/test/java/com/example/elibrary/LendingRulesTest.java): concurrency and expiry against a real database.
 3. **Skim** [Assumptions](#assumptions) and [Trade-offs](#trade-offs).
 
@@ -42,7 +42,7 @@ docker compose up -d postgres keycloak
 (cd web && npm install && npm run dev)       # http://localhost:3100
 ```
 
-Set `CONTENT_STORAGE_ROOT` to use another folder of PDFs (it is the folder that object keys are relative to).
+Set `CONTENT_STORAGE_ROOT` to use another folder of page images (it is the folder that the pages' prefixes are relative to).
 
 Get a token for curl or Swagger's **Authorize** button (the password grant is enabled only to make this demo easy):
 
@@ -73,23 +73,39 @@ The coverage report is written to `backend/target/site/jacoco/`.
 | `GET /api/v1/loans?status=&page=&size=` | token | My loans: `ACTIVE` (default), `ENDED` or `ALL`, paged |
 | `POST /api/v1/loans/{id}/return` | token | Return |
 | `GET /api/v1/loans/{id}` | token | One of my loans. This is where the `Location` header of a borrow points |
-| `GET /api/v1/loans/{id}/content` | token | A borrowed **book** as a PDF (binary, streamed, supports `Range`), only while the loan is active |
-| `GET /api/v1/loans/{id}/articles/{articleId}/content` | token | One **article** of a borrowed journal as a PDF, only while the loan is active and only if the article belongs to that journal |
+| `GET /api/v1/loans/{id}/content` | token | What there is to read on an active loan, as JSON: a **book** (title, author, `totalPages`, due date) or a **journal** (its articles, each with `totalPages`). Never a file reference |
+| `GET /api/v1/loans/{id}/pages/{pageNumber}` | token | One page image (`image/webp` or `image/png`) of a borrowed **book**, only while the loan is active |
+| `GET /api/v1/loans/{id}/articles/{articleId}/pages/{pageNumber}` | token | One page image of an **article** of a borrowed journal, only while the loan is active and only if the article belongs to that journal |
 
-Errors are RFC 9457 problem details with a stable `code`:
+There is no endpoint that returns a whole book, article or PDF.
+
+Every error is an RFC 9457 problem detail with a stable `code` and a `requestId`, including the ones that never reach a
+controller (a missing token, a rate limit):
+
+```json
+{ "status": 400, "title": "Bad Request", "code": "VALIDATION_FAILED", "detail": "Request validation failed",
+  "requestId": "be77231969b6", "errors": [ { "field": "itemId", "message": "must not be null" } ] }
+```
+
+`errors` (the failing fields) appears for `VALIDATION_FAILED` and for a value of the wrong type. The same id is sent in
+the `X-Request-Id` response header and is on the server's log lines for that request, so a reported id leads to the
+full exception. The id is made by the server, never taken from the client.
 
 | Status | `code` |
 |---|---|
-| 400 | `ARTICLE_REQUIRED` (the loan is a journal: read one of its articles) |
-| 404 | `BOOK_NOT_FOUND`, `JOURNAL_NOT_FOUND`, `ITEM_NOT_FOUND`, `LOAN_NOT_FOUND`, `ARTICLE_NOT_FOUND` |
+| 400 | `VALIDATION_FAILED` (a field or parameter is invalid; `errors` names it), `INVALID_REQUEST` (malformed JSON, a value of the wrong type such as an invalid UUID) |
+| 401 | `UNAUTHORIZED` (missing, expired or invalid token; the `WWW-Authenticate: Bearer` challenge is kept) |
+| 403 | `ACCESS_DENIED` |
+| 404 | `BOOK_NOT_FOUND`, `JOURNAL_NOT_FOUND`, `ITEM_NOT_FOUND`, `LOAN_NOT_FOUND`, `ARTICLE_NOT_FOUND`, `PAGE_NOT_FOUND` (no such page for this loan); an unknown route is `INVALID_REQUEST` |
 | 409 | `NO_LICENCE_AVAILABLE`, `ALREADY_BORROWED`, `LOAN_LIMIT_REACHED`, `LOAN_NOT_ACTIVE` |
 | 422 | `IDEMPOTENCY_KEY_REUSED` |
 | 429 | `RATE_LIMITED` (with a `Retry-After` header) |
-| 500 | `CONTENT_UNAVAILABLE` (a valid loan whose file is missing, empty or not a PDF; says nothing about why or where) |
+| 500 | `CONTENT_UNAVAILABLE` (a valid loan whose page file is missing or not the image its name says, or a work with no pages prepared; says nothing about why or where), `INTERNAL_ERROR` (anything unexpected) |
 
-A `Range` request that cannot be met is `416`, and a satisfiable one is `206`.
-
-Invalid input is a `400`, and a missing or bad token is a `401`.
+**Unexpected errors.** A last-resort handler turns any exception nothing else claims (a bug, a database outage, an
+inconsistency) into a generic `500 INTERNAL_ERROR` with the request id. The exception itself, with its stack trace, goes
+only to the server log. Spring MVC's own errors (a bad method, an unsupported media type, an unknown route) keep their
+4xx status, and Spring Security's own exceptions are passed on to its filters, so a 401 is never turned into a 500.
 Every endpoint documents its errors, with examples, in Swagger UI. They are generated from the `ErrorCode` enum, so the docs follow the code.
 The API is versioned in the path (`/api/v1`); a breaking change would go to `/api/v2` and run alongside.
 
@@ -113,7 +129,7 @@ flowchart LR
         LT[("licence, loan, users,<br/>idempotency_key")]
         LT -. "foreign key: licence.item_id" .-> CT
     end
-    FS[("sample-content/<br/>PDF files, read-only")]
+    FS[("sample-content/<br/>page images, read-only")]
     catalog --> CT
     lending --> LT
     content --> FS
@@ -121,7 +137,7 @@ flowchart LR
 ```
 
 - `catalog` knows **what exists**: books, journals and the articles in a journal. It owns `catalog_item`, `book`,
-  `journal` and `article`, including the reference to each item's file (an object key and a content type). It is
+  `journal` and `article`, including the page reference of each work (an object prefix, a page count and a page format). It is
   read-only and says nothing about who may borrow or read what.
 - `lending` knows **who may read what**: it owns `licence`, `loan`, `users` and `idempotency_key`, and the borrowing and
   reading rules. A borrow is one local transaction. Lending asks the catalog (through `CatalogService`) for an item's
@@ -176,8 +192,8 @@ Inside a module the layering is ordinary controller, service, repository.
 - **Catalog item**: the identity and shared metadata (id, type, title, description) of everything that can be
   borrowed. A **book** or a **journal** is a catalog item plus what is specific to it, and shares its id, so an id
   is unique across both and the database knows which kind it is.
-- **Book**: an item with an author and one PDF file.
-- **Journal** and **Article**: an item with a publisher and several articles, each article being one PDF file. A new issue is a new journal with the
+- **Book**: an item with an author and its pages, kept as images.
+- **Journal** and **Article**: an item with a publisher and several articles, each article having its own pages. A new issue is a new journal with the
   issue in the title (for example "Journal of Sample Computing - Issue 2"), which keeps the model small.
 - **What is borrowed**: a book, or a journal. Its articles are read through the loan.
 - **Licence**: how many readers may hold a catalog item at once.
@@ -209,8 +225,9 @@ erDiagram
         uuid item_id PK "FK (item_id, item_type)"
         varchar item_type "always BOOK"
         varchar author
-        varchar object_key "relative key of the PDF, or null"
-        varchar content_type "application/pdf"
+        varchar object_prefix "relative folder of the pages, or null"
+        int total_pages "1 to 9999, or null"
+        varchar page_format "WEBP or PNG, or null"
     }
     journal {
         uuid item_id PK "FK (item_id, item_type)"
@@ -223,8 +240,9 @@ erDiagram
         varchar title
         varchar authors
         text abstract
-        varchar object_key "relative key of the PDF, or null"
-        varchar content_type "application/pdf"
+        varchar object_prefix "relative folder of the pages, or null"
+        int total_pages "1 to 9999, or null"
+        varchar page_format "WEBP or PNG, or null"
         int start_page
     }
     licence {
@@ -318,13 +336,16 @@ borrowed (`V4__loan_time_checks.sql`, which first checks existing rows and names
 Closing a loan records `greatest(now, borrowed_at)`, so two servers with slightly different clocks cannot produce a
 return that predates its borrow.
 
-**Content references.** The database holds no document text. A book and an article each carry an `object_key` and a
-`content_type`: a *relative* key such as `books/<id>/v1/content.pdf`, never an absolute path, a host or a signed URL.
-Constraints refuse anything else (a key must start with a letter or digit, use only letters, digits and `. _ - /`, have no
-`..`, `.`, empty segment or trailing slash, and come with a supported content type). `V5__content_files.sql` moves the
-existing catalogue over without losing anything: the old text columns are renamed `legacy_content` and kept; a row
-whose text is exactly the sample placeholder gets the key of its sample file, and any other row keeps its text and has
-no key until a file is attached (the migration prints their ids). Dropping `legacy_content` is a later, separate step.
+**Content references.** The database holds no document text, no page image and no row per page. A book and an article each
+carry three columns that are set together or not at all: `object_prefix`, `total_pages` and `page_format`. The prefix is a
+*relative* folder such as `books/<id>/v1`, never an absolute path, a host or a signed URL, and the page key is derived from
+it (`<prefix>/page-0001.webp`). Constraints refuse anything else (a prefix must start with a letter or digit, use only letters,
+digits and `. _ - /`, have no `..`, `.`, empty segment or trailing slash; a page count is 1 to 9999; a format is `WEBP` or
+`PNG`). `V5__content_files.sql` introduced a whole-file reference and kept the old text as `legacy_content`.
+`V6__page_content.sql` (V5 was already applied, so it is not edited) renames V5's `object_key` and `content_type` to
+`legacy_object_key` and `legacy_content_type`, adds the three page columns, and fills them **only** for rows whose V5 key is a
+sample file's key; every other row keeps its data and has no pages until some are prepared (the migration prints their ids).
+Nothing is deleted. Dropping the legacy columns is a later, separate step.
 
 **Migrations.** `V3__catalog_item.sql` upgrades a database that already holds data, in one transaction. It refuses
 to start if any id is used by both a book and a journal, or any licence points at neither, naming the ids and
@@ -336,103 +357,169 @@ that holds a loan, a key and a user, and on both kinds of bad data.
 
 ## Content delivery
 
-The documents are real PDF files on disk. PostgreSQL keeps only metadata and a reference to each file.
+A borrowed work is read **one page at a time**. Each page is a pre-rendered image (WebP) in private storage, the
+backend serves a page only to a user whose loan allows it, and the database keeps only metadata and a reference to the
+pages. There is no endpoint that returns a whole book, article or PDF.
 
-### Where the files are
+### Why page-based content delivery?
+
+**Problem.** A licence is a right to read for a limited time. If the service hands over the complete document, that right
+ends up as a file in the reader's browser cache or downloads folder, where an expired or returned loan cannot touch it.
+
+**Decision.** Pre-render every book and article into page images. A page is requested by *loan id, optionally article
+id, and page number*, and is authorised again on every request, so the access check runs for every page the reader sees
+and not once per document.
+
+**Benefits**
+
+- The access decision is enforced much more often: returning the book or the loan expiring stops the **next** page, not
+  merely the next download.
+- Nothing ever holds the complete work: the server sends one page, and the web app holds one page at a time.
+- The first page appears quickly and a long book costs the browser no more than a short one.
+- A page is a small file served by the backend from disk, so there is no document engine, PDF renderer or conversion
+  step in the application. Pages are prepared **offline**.
+- Metadata (title, author, page count) stays in PostgreSQL and the page images stay out of it, so the database stays small.
+
+**Trade-offs (said plainly)**
+
+- This is **not DRM**. A page that has been delivered is delivered: it can be screenshotted, and it cannot be revoked.
+  The design limits how much a user can keep and for how long they can keep getting it, not what they do with a page they
+  were entitled to see. A stolen token is usable until the loan ends or the token expires.
+- Page images do not carry selectable text, search or accessibility features that a document would; a production
+  system would add a text layer or an accessible alternative.
+- Pages are rendered ahead of time, so they must be re-prepared when a work changes, and each page request costs a
+  database read for the authorisation.
+- Page-by-page requests are more requests than one download. A reader turning pages is nowhere near the rate limit
+  (120 a minute per user), and every page request counts toward it.
+
+**Future production architecture** (not built): private S3 bucket (no public access) behind CloudFront with origin access
+control; the backend keeps the decision and issues **short-lived signed access for one page** (or a small number of
+pages), capped by the loan's remaining time; versioned prefixes (`v1`, `v2`) for re-rendered works; watermarking per
+reader and an audit trail of page access as a deterrent; and DRM or a licensed reader where the publishers' contracts
+require it. The trade-off is a CDN that scales against revocation that is not immediate: a signed URL stays valid until
+it expires, so its lifetime (short) is the control. Serving from the backend revokes at the next request but does not
+scale. The database already holds *references* (`object_prefix`), so moving the storage changes the storage
+implementation and adds a URL-issuing endpoint; the lending rules do not change.
+
+### Architecture
+
+```mermaid
+flowchart LR
+    B["Browser<br/>(Next.js page reader)"] -->|"GET /loans/{id}/pages/{n}<br/>Bearer token"| LC["lending<br/>LoanContentController<br/>LoanService: who, which loan, still active"]
+    LC -->|"catalog.api: valid page reference"| CAT["catalog<br/>object_prefix, total_pages, page_format"]
+    LC -->|"trusted key only"| ST["content<br/>ContentStorage.loadPage(key)"]
+    CAT --> DB[("PostgreSQL<br/>metadata and references")]
+    LC --> DB
+    ST --> FS[("sample-content/<br/>page images, read-only")]
+```
+
+- **catalog** owns the metadata and the page references: title, author, `total_pages`, `page_format` and `object_prefix`.
+  It also works out whether a page number is valid and builds the page's key (`<prefix>/page-0001.webp`).
+- **lending** owns authorisation: whose loan, returned or expired, and that the article belongs to the loan's journal.
+- **content** knows nothing about users or loans: it loads a file by a key that the backend has already approved.
+- The frontend never sends a key, a path or a prefix.
+
+### Where the pages are
 
 ```
 sample-content/
-├─ books/<book id>/v1/content.pdf
-└─ journals/<journal id>/articles/<n>/v1/content.pdf        n = 1, 2, 3 in page order within the journal
+├─ books/<book id>/v1/page-0001.webp … page-000N.webp
+└─ journals/<journal id>/articles/<n>/v1/page-0001.webp …        n = 1, 2, 3, by position in the journal
 ```
 
-26 small PDFs (8 books, 18 articles; 2 to 5 pages a book) are committed, so a reviewer generates and downloads nothing.
-They hold original sample text and page numbers. `scripts/generate_sample_pdfs.py` (Python standard library only)
-writes them, deterministically, if they ever need regenerating. Articles are numbered by position, not named by id,
-because the sample articles' ids are made up when a database is first created and so differ between installations;
-a key is just data in the database, so a real catalogue can name files however it likes.
+108 small WebP pages (8 books of 5 to 8 pages, 18 articles of 2 to 4 pages, about 49 KB a page, 5 MB in all) are
+committed, so a reviewer generates and downloads nothing. They hold original sample text laid out as pages.
+`scripts/generate-sample-pages.mjs` regenerates them deterministically (it needs Node, `npm install` in `scripts/`,
+Chrome and `cwebp`; none of that is needed to run the service). Articles are numbered by position, not named by id,
+because their ids are made up when a database is first created.
 
 The storage root is `elibrary.storage.root` (environment variable `CONTENT_STORAGE_ROOT`). Docker Compose mounts
-`./sample-content` at `/app/sample-content` **read-only** and the non-root `app` user can read it, so the
-application can serve the files but never change them. Tests use a temporary folder of their own.
+`./sample-content` at `/app/sample-content` **read-only**, readable by the non-root `app` user, and the folder is **not**
+a served static resource and is not under Next.js `public`. Tests use temporary folders of their own.
 
-### Reading a book
+### Reading a page
 
 ```mermaid
 sequenceDiagram
     participant B as Browser
     participant C as LoanContentController
     participant L as LoanService
+    participant K as CatalogService
     participant D as PostgreSQL
     participant S as ContentStorage
-    B->>C: GET /loans/{id}/content, Bearer token, optional Range
+    B->>C: GET /loans/{id}/pages/{n}, Bearer token
     Note over C: Spring Security validates the token. The user is its subject.
-    C->>L: bookContentRef(subject, loanId)
+    C->>L: bookPageRef(subject, loanId, n)
     L->>D: this user's loan? returned? expired? a book?
-    L->>D: the book's object key and content type
-    L-->>C: file reference. The transaction has ended.
-    C->>S: open(objectKey)
-    Note over S: plain relative key, real path inside the root, a non-empty regular PDF
-    S-->>C: a handle to the file (no bytes read yet)
-    C-->>B: 200 or 206, bytes streamed from disk as they are written
+    L->>K: bookPage(itemId, n)
+    K->>D: object_prefix, total_pages, page_format
+    Note over K: 1 <= n <= total_pages, else PAGE_NOT_FOUND
+    K-->>L: key and media type
+    L-->>C: page reference. The transaction has ended.
+    C->>S: loadPage(key)
+    Note over S: plain relative key, page-NNNN.webp or .png, real path inside the root, a regular file with the right signature
+    S-->>C: a handle to the file
+    C-->>B: 200, image bytes, Cache-Control: no-store, private
 ```
 
-For a journal the reader first lists its articles with the ordinary `GET /journals/{id}`, then asks for one with
-`GET /loans/{id}/articles/{articleId}/content`. The article must belong to the journal that the loan is for.
+For a journal the reader first gets the articles and their page counts from `GET /loans/{id}/content`, then asks for
+`GET /loans/{id}/articles/{articleId}/pages/{n}`. The article must belong to the journal the loan is for.
 
-### Who may read
+### Who may read a page
 
-Every request, including each range of a download, passes these checks in order: (1) the token is valid; (2) the user
-is the token's subject, never something the client supplies; (3) the loan is theirs, and anyone else's is "not found";
-(4) it has not been returned; (5) it has not expired (`isActiveAt`, the same rule as everywhere, so a loan is refused
-the moment it expires even before the job has closed it); (6) the content is part of that loan (a book loan reads the
-book; a journal loan reads only that journal's articles); (7) the file exists and is a readable PDF.
+Every page request passes these checks, in order: (1) the token is valid; (2) the user is the token's subject, never
+something the client supplies; (3) the loan is theirs, and anyone else's is "not found"; (4) it has not been returned;
+(5) it has not expired (`isActiveAt`, the same rule as everywhere, so it is refused the moment it expires even before
+the job closes it, and at exactly the due time); (6) the content type matches (book pages for a book loan, articles of
+that journal for a journal loan); (7) the page number is valid for this work; (8) the file exists and is a real image.
+Nothing is cached: no authorisation decision is reused between requests.
 
 | Situation | Status |
 |---|---|
-| Active loan, own book or article | 200 (206 for a range) |
+| Active loan, own book or article, page in range | 200 (`image/webp` or `image/png`) |
 | No token, or an invalid or expired one | 401 |
-| Someone else's loan, or an unknown loan | 404 |
+| Someone else's loan, or an unknown loan | 404 `LOAN_NOT_FOUND` |
 | Returned loan, or expired loan | 409 `LOAN_NOT_ACTIVE` |
-| Article of another journal, or unknown article | 404 `ARTICLE_NOT_FOUND` |
-| Journal loan on the book endpoint | 400 `ARTICLE_REQUIRED` |
-| File missing, empty or not a PDF | 500 `CONTENT_UNAVAILABLE`, with no path or reason |
+| Page number below 1, above 9999 or not a number | 400 |
+| Page beyond the work's last page, or a journal loan on the book endpoint | 404 `PAGE_NOT_FOUND` |
+| Article of another journal, unknown article, or a book loan on the article endpoint | 404 `ARTICLE_NOT_FOUND` |
+| Page file missing or not the image its name says | 500 `CONTENT_UNAVAILABLE`, with no path or reason |
 
 ### Why a copied link gives nothing
 
-The URL contains only a loan id, which is not a key. Alice can send Bob her link: without a token Bob gets 401; with
-his own token he gets 404, because the loan is not his. The token travels only in the `Authorization` header (never in
-the query string, which is not read), and there is no public route to a file: static resources are switched off, and
-the files are not under any served path. What this does *not* do: a bearer token must still be kept safe;
-authorisation applies when a request is made, so content already downloaded or buffered cannot be taken back; and
-there is no DRM.
+The URL contains a loan id and a page number, neither of which is a key. Alice can send Bob her link: without a token Bob
+gets 401; with his own token he gets 404, because the loan is not his. The token travels only in the `Authorization`
+header (never in the URL, where it would be ignored), there are no public page URLs, and there is no route to a file:
+static resources are switched off and the pages are under no served path.
 
 ### Keeping the files safe
 
-An object key is treated as untrusted even though it comes from the database. `LocalContentStorage` accepts it only if
-it is a plain relative path (no leading `/`, backslash, `:`, NUL, or empty, `.` or `..` segment); the real file it
-points at, after following any symbolic links, is still inside the real root (so a link cannot lead out); and that file
-is a readable regular file, named `.pdf`, non-empty, and starting with `%PDF-`. Whatever is wrong, the client sees the
-same `CONTENT_UNAVAILABLE`; the reason goes to the log, without any token or file content. The frontend never names a
-file: it names a loan (and an article of that loan's journal). The database refuses malformed keys as well.
+A key is treated as untrusted even though it comes from the database. `LocalContentStorage` accepts it only if it is a
+plain relative path (no leading `/`, backslash, `:`, NUL, or empty, `.` or `..` segment), its last segment is
+`page-NNNN.webp` or `page-NNNN.png`, the real file it points at (after following symbolic links) is inside the real root,
+and it is a readable regular file whose first bytes are the signature of the format its name claims (WebP `RIFF…WEBP`,
+PNG). Whatever is wrong, the client sees the same `CONTENT_UNAVAILABLE`; the reason goes to the log, without any token,
+path or file content. The database refuses malformed prefixes, page counts and formats too.
 
-### Streaming, and the database
+### Serving, and the database
 
-The body is a Spring `Resource`, so the file is streamed from disk as the response is written and never read into
-memory (no `readAllBytes`, no Base64, no JSON). Spring answers a `Range` header with `206 Partial Content`, or `416`,
-without a custom parser. Headers are `Content-Type: application/pdf`, `Content-Disposition: inline`,
-`Cache-Control: no-store, private`, `X-Content-Type-Options: nosniff` and the length. **No database transaction or
-connection is held while the bytes go out:** the authorisation and the lookup of the reference finish first, and
-`LoanContentService` is deliberately not transactional. `ContentStorageUseTest` checks that the file is opened outside
-any transaction and with no connection in use.
+A page is a Spring `Resource` streamed from disk (no Base64, no JSON, no bytes in the database). Headers are the image
+type, `Content-Disposition: inline`, `Cache-Control: no-store, private` and `X-Content-Type-Options: nosniff`. **No
+database transaction or connection is held while the bytes go out:** the authorisation and the reference lookup finish
+first, and `LoanContentService` is deliberately not transactional. `spring.jpa.open-in-view` stays `false`.
+`ContentStorageUseTest` checks that the file is opened outside any transaction with no connection in use, and that the
+reading metadata never touches the storage.
 
 ### The reader in the web app
 
-The page cannot put an `Authorization` header on an iframe or a plain link, so it fetches the PDF with the user's
-token, turns the response into a Blob and shows it in an iframe from an object URL. The URL is released when the
-document is replaced, the reader is closed or unmounted, and the user signs out. It handles an expired session, an
-ended loan, a missing file and a network failure with a message each. Because the file is read as a Blob, the browser
-holds the whole PDF in memory and does not load it a range at a time, although the backend would serve ranges.
+`PageReader` is one component used for a book and for each article of a journal. It shows the title, author or authors,
+due date, `Page n of N`, previous and next, a page-number box, a progress bar and a close button; the arrow keys turn the
+page; on a phone it fills the screen. It fetches the page with the user's token (an `<img>` cannot send an
+`Authorization` header), shows it from an object URL, and **revokes that URL** when the page changes, the reader closes
+or unmounts, or the user signs out. A request for a page that is no longer wanted is aborted. It never fetches ahead,
+and stores nothing in localStorage, IndexedDB or Cache Storage. If the loan ends while it is open, the next page is
+refused, the reader says so, stops showing the page and refreshes the loan list. A session that has expired, a missing
+page, an unavailable page, rate limiting and a network failure each have a message.
 
 ### Try it with curl
 
@@ -442,49 +529,54 @@ token() { curl -s http://localhost:8081/realms/elibrary/protocol/openid-connect/
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])'; }
 ALICE=$(token alice); BOB=$(token bob); API=http://localhost:8080/api/v1
 
-# Alice borrows a book (Great Expectations) and reads it
+# Alice borrows a book (Great Expectations) and asks what there is to read
 LOAN=$(curl -s -X POST $API/loans -H "Authorization: Bearer $ALICE" -H 'Content-Type: application/json' \
   -d '{"itemId": "10000000-0000-4000-8000-000000000006"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-curl -s -D - -o book.pdf -H "Authorization: Bearer $ALICE" $API/loans/$LOAN/content | head -8
-head -c 8 book.pdf                                                    # %PDF-1.4
-curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $ALICE" -H 'Range: bytes=0-99' $API/loans/$LOAN/content   # 206
+curl -s -H "Authorization: Bearer $ALICE" $API/loans/$LOAN/content        # title, author, totalPages, dueAt
+
+# She reads pages 1, 2 and 1 again: each request is one page
+curl -s -D - -o page1.webp -H "Authorization: Bearer $ALICE" $API/loans/$LOAN/pages/1 | head -8
+curl -s -o page2.webp -w '%{http_code}\n' -H "Authorization: Bearer $ALICE" $API/loans/$LOAN/pages/2     # 200
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $ALICE" $API/loans/$LOAN/pages/99     # 404 PAGE_NOT_FOUND
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $ALICE" $API/loans/$LOAN/pages/0      # 400
 
 # Bob, with the same URL
-curl -s -o /dev/null -w '%{http_code}\n' $API/loans/$LOAN/content                                   # 401 no token
-curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $BOB" $API/loans/$LOAN/content   # 404 not his loan
+curl -s -o /dev/null -w '%{http_code}\n' $API/loans/$LOAN/pages/1                                   # 401 no token
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $BOB" $API/loans/$LOAN/pages/1   # 404 not his loan
 
-# Alice returns it, and a new request is refused
+# Alice returns it, and the next page is refused
 curl -s -X POST -H "Authorization: Bearer $ALICE" $API/loans/$LOAN/return > /dev/null
-curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $ALICE" $API/loans/$LOAN/content   # 409
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $ALICE" $API/loans/$LOAN/pages/1     # 409
 
-# A journal: list its articles, borrow it, read one, and try an article of another journal
+# A journal: borrow it, list its articles, read a page of one, try an article of another journal
 JOURNAL=20000000-0000-4000-8000-000000000002
-curl -s $API/journals/$JOURNAL | python3 -m json.tool | grep '"id"'          # the article ids
 JLOAN=$(curl -s -X POST $API/loans -H "Authorization: Bearer $ALICE" -H 'Content-Type: application/json' \
   -d "{\"itemId\": \"$JOURNAL\"}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-curl -s -o article.pdf -w '%{http_code}\n' -H "Authorization: Bearer $ALICE" $API/loans/$JLOAN/articles/<an article id>/content   # 200
+curl -s -H "Authorization: Bearer $ALICE" $API/loans/$JLOAN/content | python3 -m json.tool       # articles and their totalPages
+curl -s -o page.webp -w '%{http_code}\n' -H "Authorization: Bearer $ALICE" $API/loans/$JLOAN/articles/<an article id>/pages/1   # 200
 ```
 
-### Why local storage, and what it costs
+### Limitations
 
-It keeps the assignment self-contained: no cloud account, no credentials, no extra infrastructure, one `docker compose up`,
-and the existing JWT and loan rules cover every byte because the backend is the one serving them. The costs are real:
+- Delivered pages cannot be revoked and can be screenshotted. This is **not DRM**, watermarking or copy protection.
+- A compromised bearer token is usable until it expires or the loan ends.
+- Local disk does not suit independently scaled instances without shared storage, and the backend carries every byte.
+- Page images have no selectable text; a production reader would need an accessible text alternative.
+- Rendering is offline. The service has no upload, admin or conversion path, so new works are prepared separately.
 
-- Local disk does not suit independently scaled instances without shared storage.
-- The backend carries all file bandwidth.
-- The browser's Blob reading buffers the whole PDF.
-- A file that has been downloaded cannot be revoked, and there is no DRM.
+### Logging and retries
 
-### Production: S3 and CloudFront
-
-Not built. The same design moves to a private S3 bucket behind CloudFront (origin access control, so the bucket is never
-public), with the object keys already in the database. The backend would keep the decision, and stop carrying the bytes:
-after the same checks it would issue a short-lived CloudFront signed URL for the key, capped by the loan's remaining time,
-and the browser (or its PDF viewer, with ranges) would fetch from the CDN. Adding it is another implementation of the
-storage boundary plus a URL-issuing endpoint, and the lending rules do not change. The trade-off is delivery that scales
-against immediate revocation: a signed URL stays valid until it expires, so its lifetime, and a short one, is the
-control. Backend streaming revokes at the next request but does not scale; the CDN scales but revokes only as fast as the
-URL expires.
+- **Success is logged after the commit.** "Item borrowed" and "Loan closed" are published as events from inside the
+  transaction and logged by an `AFTER_COMMIT` listener, so the log cannot say a loan was made when the database rolled it
+  back (`LoanEventLogTest`). This is operational logging. A compliance audit trail would be a record written in the same
+  transaction, which is not built; Kafka or an outbox is not needed for this project.
+- **The overdue job isolates its failures.** Each loan is expired on its own, and cleaning up old idempotency keys is
+  separate housekeeping: if it fails it is logged and the loans that are due are still returned.
+- **The web app keeps the Idempotency-Key as long as a borrow could have succeeded.** A network failure, a timeout or a
+  5xx keeps it; so do a `429` (it waits for `Retry-After`) and a `401` (sign in again), because those mean the server did
+  not look at the request and say nothing about an earlier attempt whose reply was lost. Only a definite answer (success,
+  or a rejection such as `ALREADY_BORROWED`) drops it. Otherwise a borrow that went through, followed by a `429`, would be
+  retried with a new key and reported as "already borrowed".
 
 ## Rate limiting
 
@@ -502,7 +594,7 @@ URL expires.
 - A book or a journal has a limited number of licences, like a real e-lending agreement.
 - A loan lasts 14 days. A user may hold 5 at once, and one per item.
 - Overdue loans are returned automatically. There are no fines or renewals.
-- The content is sample PDFs written for this project (2 to 5 pages a book, 1 or 2 pages an article), standing in for licensed files.
+- The content is sample page images written for this project (5 to 8 pages a book, 2 to 4 pages an article), standing in for licensed works that a publisher would supply already rendered.
 - A journal is borrowed as a whole and its articles are readable while it is on loan. Each issue of a magazine is a separate journal, named in its title.
 - Browsing is public. Everything about loans needs a signed-in user.
 - A retried borrow with the same `Idempotency-Key` returns the original loan. Keys are per user, kept 24 hours, and only successful borrows are remembered. Reusing a key for a different request is a `422`.
@@ -559,8 +651,8 @@ report an item whose counter was changed by hand.
 ### Reading a lot of text
 
 Browsing, details and article lists select only the columns they show (projections), and none of them touches a file
-or even a file reference: the reference is read only when a reader with a loan asks for the document.
-`CatalogQueriesTest` records the SQL Hibernate runs and fails if browsing selects `object_key`, and
+or even a page reference: the reference is read only when a reader with a loan asks for a page.
+`CatalogQueriesTest` records the SQL Hibernate runs and fails if browsing selects `object_prefix`, and
 `ContentStorageUseTest` fails if browsing or metadata ever call the storage.
 
 Plain SQL is used for exactly these statements, where correctness depends on one atomic update. Reads and
@@ -578,9 +670,10 @@ mapping use JPA, and the schema is owned by Flyway migrations (Hibernate only va
 | No foreign key across modules | Modules stay separable | Existence is checked in code, not by the database |
 | Licence counter on one row per item | Availability is cheap to read and safe to update | A very popular item contends on one row |
 | Books and journals as separate tables | Each has the fields it needs | Two lookups to resolve an id that could be either |
-| PDFs on local disk, streamed by the backend | Self-contained for a reviewer: no cloud account, credentials or extra service, and the existing JWT and loan rules apply to every byte | The backend carries the bandwidth; local disk does not suit several instances without shared storage |
-| The browser reads the PDF as a Blob | The simplest way to send a Bearer token with the request | The whole file is held in browser memory; no incremental loading, although the backend supports `Range` |
-| Object keys in the database, not URLs | A store can change without touching rows; nothing secret or machine-specific is stored | One more thing to keep in step with the files |
+| Page images, one request per page, not a whole document | The licence is re-checked for every page, nothing complete is ever delivered, and the first page is quick | Not DRM (a delivered page can be kept); no selectable text; more requests; works must be rendered ahead of time |
+| Page images on local disk, served by the backend | Self-contained for a reviewer: no cloud account, credentials or extra service, and the existing JWT and loan rules apply to every byte | The backend carries the bandwidth; local disk does not suit several instances without shared storage |
+| The browser fetches each page as a Blob | The simplest way to send a Bearer token with the request, and the object URL is revoked when the page is replaced | One page is held in memory at a time; there is no preloading, so each turn waits for the network |
+| Object prefixes in the database, not URLs or per-page rows | A store can change without touching rows; one row per work, not per page; nothing secret or machine-specific is stored | One more thing to keep in step with the files (a test checks it for the samples) |
 | PostgreSQL trigram search | No second system to keep in sync | No ranking or typo tolerance |
 | No cache | Nothing measured needs one | Every browse reaches the database |
 | Keycloak | No password handling in this code | One more container to run |
@@ -616,10 +709,10 @@ Before production:
 - Cloudflare rules for anonymous traffic, and a shared store if per-user limits must hold across instances.
 - Keycloak outside dev mode, HTTPS, and secrets from a secret manager.
 - Request tracing and metrics (only health and structured logs exist today).
-- Files in a private object store (S3) behind a CDN with short-lived signed URLs; see [Content delivery](#content-delivery).
+- Page images in a private object store (S3) behind a CDN with short-lived, per-page signed access, plus watermarking and an access audit trail if licences require it; see [Why page-based content delivery?](#why-page-based-content-delivery).
 - A way to create catalog items together with their subtype row and licences, in one transaction (admin or an import). Today only the sample data does it.
 
-Deliberately out of scope: admin and catalogue management, holds and waiting lists, renewals, web tests.
+Deliberately out of scope: admin and catalogue management, content upload and conversion, DRM, holds and waiting lists, renewals, web tests.
 
 At larger scale, in the order I would expect to need it:
 

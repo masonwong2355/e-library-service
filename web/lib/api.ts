@@ -9,13 +9,26 @@ export type ArticleSummary = { id: string; title: string; authors: string; summa
 export type JournalDetails = JournalSummary & { description: string; articles: ArticleSummary[] };
 export type Availability = { totalLicences: number; availableLicences: number };
 export type Loan = { id: string; itemId: string; kind: ItemKind; itemTitle: string; dueAt: string };
+/** One article of a journal on loan, with its number of pages. */
+export type ReadingArticle = { id: string; title: string; authors: string; totalPages: number };
+/** What there is to read on a loan. A book has an author and a page count; a journal has articles. No file is ever named. */
+export type ReadingMetadata = {
+  loanId: string;
+  itemId: string;
+  kind: ItemKind;
+  title: string;
+  author?: string;
+  totalPages?: number;
+  dueAt: string;
+  articles?: ReadingArticle[];
+};
 
 /**
  * The server answered, with this status and, for the API's own errors, a stable code (for example LOAN_NOT_ACTIVE).
- * A network failure is not an ApiError: the outcome is then unknown.
+ * A 429 also says how many seconds to wait. A network failure is not an ApiError: the outcome is then unknown.
  */
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: string) {
+  constructor(message: string, readonly status: number, readonly code?: string, readonly retryAfter?: number) {
     super(message);
   }
 }
@@ -46,20 +59,22 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 /** The backend answers errors with RFC 9457 problem details; this turns one into an ApiError. */
 async function problem(response: Response): Promise<ApiError> {
   const body = await response.json().catch(() => null);
-  return new ApiError(body?.detail ?? `Request failed (${response.status})`, response.status, body?.code);
+  const wait = Number(response.headers.get('Retry-After'));
+  return new ApiError(body?.detail ?? `Request failed (${response.status})`, response.status, body?.code,
+    Number.isFinite(wait) && wait > 0 ? wait : undefined);
 }
 
 /**
- * Fetches a PDF the reader is allowed to read, with the user's token. A plain link or iframe to a protected endpoint
- * would not carry the Authorization header, so the file is fetched here and handed to the viewer as a Blob.
- * The whole file is held in browser memory while it is shown, so this does not use HTTP range requests to load
- * a large file a piece at a time; the backend does support them.
+ * Fetches one page image the reader is allowed to read, with the user's token. A plain image URL would not carry the
+ * Authorization header, so the page is fetched here and handed to the viewer as a Blob. The response is never cached
+ * (`no-store`), and the caller can abort it, so a page that is no longer wanted does not arrive late.
  */
-export async function fetchPdf(path: string): Promise<Blob> {
-  const response = await fetch(`/api/v1${path}`, { headers: await authorization() });
+export async function fetchImage(path: string, signal: AbortSignal): Promise<Blob> {
+  const response = await fetch(`/api/v1${path}`, { headers: await authorization(), cache: 'no-store', signal });
   if (!response.ok) throw await problem(response);
   const blob = await response.blob();
-  if (blob.type !== 'application/pdf') throw new ApiError('The server did not send a PDF.', 502, 'NOT_A_PDF');
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+  if (!blob.type.startsWith('image/')) throw new ApiError('The server did not send an image.', 502, 'NOT_AN_IMAGE');
   return blob;
 }
 

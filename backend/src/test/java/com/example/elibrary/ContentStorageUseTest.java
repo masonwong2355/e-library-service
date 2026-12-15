@@ -54,6 +54,21 @@ class ContentStorageUseTest extends IntegrationTest {
         verifyNoInteractions(storage);
     }
 
+    /** What there is to read is metadata, so it is answered from the database alone. */
+    @Test
+    void theReadingMetadataNeverTouchesTheStorage() throws Exception {
+        UUID book = bookWithLicences(2);
+        UUID journal = journalWithLicences(2);
+        String subject = "reader-" + UUID.randomUUID();
+        UUID bookLoan = loans.borrow(new User(subject, null), book, null).id();
+        UUID journalLoan = loans.borrow(new User(subject, null), journal, null).id();
+
+        mvc.perform(get("/api/v1/loans/{id}/content", bookLoan).with(user(subject))).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/loans/{id}/content", journalLoan).with(user(subject))).andExpect(status().isOk());
+
+        verifyNoInteractions(storage);
+    }
+
     /**
      * The database work, including the authorisation, is finished before the file is opened, so no transaction and no
      * connection is held while the bytes go out to a possibly slow client.
@@ -66,18 +81,18 @@ class ContentStorageUseTest extends IntegrationTest {
         var inTransaction = new AtomicBoolean(true);
         var connectionsInUse = new AtomicInteger(-1);
         var openedKey = new AtomicReference<String>();
-        when(storage.open(anyString())).thenAnswer(invocation -> {
+        when(storage.loadPage(anyString())).thenAnswer(invocation -> {
             openedKey.set(invocation.getArgument(0));
             inTransaction.set(TransactionSynchronizationManager.isActualTransactionActive());
             connectionsInUse.set(dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean().getActiveConnections());
-            return new PathResource(STORAGE_ROOT.resolve(objectKeyOfBook(book)));
+            return new PathResource(STORAGE_ROOT.resolve(pageKeyOfBook(book, 2)));
         });
 
-        mvc.perform(get("/api/v1/loans/{id}/content", loan).with(user(subject))).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/loans/{id}/pages/2", loan).with(user(subject))).andExpect(status().isOk());
 
         assertThat(inTransaction).isFalse();
         assertThat(connectionsInUse).hasValue(0);
-        assertThat(openedKey).hasValue(objectKeyOfBook(book));
+        assertThat(openedKey).hasValue(pageKeyOfBook(book, 2));
     }
 
     /** A client can send whatever it likes; the key the storage is asked for comes from the catalogue alone. */
@@ -87,17 +102,17 @@ class ContentStorageUseTest extends IntegrationTest {
         String subject = "reader-" + UUID.randomUUID();
         UUID loan = loans.borrow(new User(subject, null), book, null).id();
         var openedKey = new AtomicReference<String>();
-        when(storage.open(anyString())).thenAnswer(invocation -> {
+        when(storage.loadPage(anyString())).thenAnswer(invocation -> {
             openedKey.set(invocation.getArgument(0));
-            return new PathResource(STORAGE_ROOT.resolve(objectKeyOfBook(book)));
+            return new PathResource(STORAGE_ROOT.resolve(pageKeyOfBook(book, 1)));
         });
 
-        mvc.perform(get("/api/v1/loans/{id}/content", loan).with(user(subject))
-                        .param("objectKey", "../../etc/passwd").param("path", "/etc/passwd").param("key", "x")
-                        .header("X-Object-Key", "../../etc/passwd"))
+        mvc.perform(get("/api/v1/loans/{id}/pages/1", loan).with(user(subject))
+                        .param("objectKey", "../../etc/passwd").param("prefix", "../../etc").param("path", "/etc/passwd")
+                        .param("key", "x").header("X-Object-Key", "../../etc/passwd"))
                 .andExpect(status().isOk());
 
-        assertThat(openedKey).hasValue(objectKeyOfBook(book));
+        assertThat(openedKey).hasValue(pageKeyOfBook(book, 1));
     }
 
     @Test
@@ -106,10 +121,12 @@ class ContentStorageUseTest extends IntegrationTest {
         String subject = "reader-" + UUID.randomUUID();
         UUID loan = loans.borrow(new User(subject, null), book, null).id();
 
-        mvc.perform(get("/api/v1/loans/{id}/content", loan)).andExpect(status().isUnauthorized());
-        mvc.perform(get("/api/v1/loans/{id}/content", loan).with(user("someone-else"))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/loans/{id}/pages/1", loan)).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/loans/{id}/pages/1", loan).with(user("someone-else"))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/loans/{id}/pages/99", loan).with(user(subject))).andExpect(status().isNotFound());   // no such page
+        mvc.perform(get("/api/v1/loans/{id}/pages/0", loan).with(user(subject))).andExpect(status().isBadRequest());
         makeOverdue(loan);
-        mvc.perform(get("/api/v1/loans/{id}/content", loan).with(user(subject))).andExpect(status().isConflict());
+        mvc.perform(get("/api/v1/loans/{id}/pages/1", loan).with(user(subject))).andExpect(status().isConflict());
 
         verifyNoInteractions(storage);
     }

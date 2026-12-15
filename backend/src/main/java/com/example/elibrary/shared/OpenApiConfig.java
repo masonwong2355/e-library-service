@@ -40,7 +40,11 @@ class OpenApiConfig {
             .addProperty("status", new IntegerSchema())
             .addProperty("detail", new StringSchema())
             .addProperty("code", new StringSchema()._enum(
-                    Arrays.stream(ErrorCode.values()).map(Enum::name).toList()));
+                    Arrays.stream(ErrorCode.values()).map(Enum::name).toList()))
+            .addProperty("requestId", new StringSchema().description("Quote this when reporting a problem"))
+            .addProperty("errors", new io.swagger.v3.oas.models.media.ArraySchema().items(new ObjectSchema()
+                    .addProperty("field", new StringSchema()).addProperty("message", new StringSchema()))
+                    .description("The invalid fields, for VALIDATION_FAILED"));
 
     /** One place decides what every endpoint documents, so the docs cannot drift from the enum. */
     @Bean
@@ -52,6 +56,7 @@ class OpenApiConfig {
             // Any request that carries a valid token is counted, public endpoints included. Anonymous requests
             // are limited at the edge instead.
             codes.add(ErrorCode.RATE_LIMITED);
+            codes.add(ErrorCode.INTERNAL_ERROR);
 
             if (operation.getResponses() == null) {
                 operation.setResponses(new ApiResponses());
@@ -68,8 +73,7 @@ class OpenApiConfig {
                 addInvalidInput(operation.getResponses());
             }
             if (secured) {
-                operation.getResponses().addApiResponse("401",
-                        new ApiResponse().description("Missing, expired or invalid bearer token"));
+                operation.getResponses().addApiResponse("401", response(401, List.of(ErrorCode.UNAUTHORIZED)));
             }
             return operation;
         };
@@ -80,7 +84,8 @@ class OpenApiConfig {
      * (for example ARTICLE_REQUIRED), this adds to it instead of replacing it.
      */
     private static void addInvalidInput(ApiResponses responses) {
-        Example invalid = example("Invalid input", 400, "Bad Request", "Invalid request content.", null);
+        Example invalid = example("Invalid input", 400, "Bad Request", ErrorCode.VALIDATION_FAILED.message(),
+                ErrorCode.VALIDATION_FAILED.name());
         ApiResponse existing = responses.get("400");
         if (existing == null) {
             responses.addApiResponse("400", new ApiResponse()

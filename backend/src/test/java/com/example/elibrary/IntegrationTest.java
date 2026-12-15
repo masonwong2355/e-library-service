@@ -24,6 +24,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.util.StreamUtils;
 
+import com.example.elibrary.catalog.api.Items.PageFormat;
 import com.example.elibrary.lending.LoanService;
 
 // The scheduled overdue job is pushed far into the future, so it cannot close a test's loans behind its back.
@@ -73,26 +74,31 @@ abstract class IntegrationTest {
         return bookTitled("Test", "Test", licences);
     }
 
+    /** A book of three PNG pages: the default, because a PNG can be decoded to prove the image is real. */
     UUID bookTitled(String title, String author, int licences) {
+        return bookWithPages(title, author, licences, 3, PageFormat.PNG);
+    }
+
+    UUID bookWithPages(String title, String author, int licences, int pages, PageFormat format) {
         UUID id = catalogItem("BOOK", title);
-        String key = "books/" + id + "/v1/content.pdf";
-        jdbc.update("insert into book (item_id, author, object_key, content_type) values (?, ?, ?, 'application/pdf')",
-                id, author, key);
-        writePdf(key, PdfFixtures.pdf("Book: " + title));
+        String prefix = "books/" + id + "/v1";
+        jdbc.update("insert into book (item_id, author, object_prefix, total_pages, page_format) values (?, ?, ?, ?, ?)",
+                id, author, prefix, pages, format.name());
+        writePages(prefix, pages, format, title);
         addLicences(id, licences);
         return id;
     }
 
-    /** A journal of two articles, titled "Test Journal, Issue 1", each with a small PDF. */
+    /** A journal of two articles (of 2 and 3 pages), titled "Test Journal, Issue 1". */
     UUID journalWithLicences(int licences) {
         UUID id = catalogItem("JOURNAL", "Test Journal, Issue 1");
         jdbc.update("insert into journal (item_id, publisher) values (?, 'Test')", id);
         for (int position : new int[] { 1, 2 }) {
-            String key = "journals/" + id + "/articles/" + position + "/v1/content.pdf";
-            jdbc.update("insert into article (journal_id, title, authors, abstract, object_key, content_type, start_page) "
-                    + "values (?, 'Article ' || ?, 'Test', 'Test', ?, 'application/pdf', ?)",
-                    id, position, key, position * 10);
-            writePdf(key, PdfFixtures.pdf("Article " + position + " of " + id));
+            String prefix = "journals/" + id + "/articles/" + position + "/v1";
+            int pages = position + 1;
+            jdbc.update("insert into article (journal_id, title, authors, abstract, object_prefix, total_pages, page_format, start_page) "
+                    + "values (?, 'Article ' || ?, 'Test Author', 'Test', ?, ?, 'PNG', ?)", id, position, prefix, pages, position * 10);
+            writePages(prefix, pages, PageFormat.PNG, "Article " + position + " of " + id);
         }
         addLicences(id, licences);
         return id;
@@ -103,12 +109,30 @@ abstract class IntegrationTest {
         return jdbc.queryForList("select id from article where journal_id = ? order by start_page", UUID.class, journalId);
     }
 
-    String objectKeyOfBook(UUID bookId) {
-        return jdbc.queryForObject("select object_key from book where item_id = ?", String.class, bookId);
+    /** The file that holds page n of a book: the storage's key is the trusted prefix, a four-digit page and the format. */
+    String pageKeyOfBook(UUID bookId, int page) {
+        var row = jdbc.queryForMap("select object_prefix, page_format from book where item_id = ?", bookId);
+        return pageKey((String) row.get("object_prefix"), page, PageFormat.valueOf((String) row.get("page_format")));
     }
 
-    /** Writes a file under the test storage root, which is a temporary folder of its own. */
-    void writePdf(String objectKey, byte[] bytes) {
+    String pageKeyOfArticle(UUID articleId, int page) {
+        var row = jdbc.queryForMap("select object_prefix, page_format from article where id = ?", articleId);
+        return pageKey((String) row.get("object_prefix"), page, PageFormat.valueOf((String) row.get("page_format")));
+    }
+
+    static String pageKey(String prefix, int page, PageFormat format) {
+        return "%s/page-%04d.%s".formatted(prefix, page, format.extension());
+    }
+
+    /** Writes one distinct image per page under the test storage root, which is a temporary folder of its own. */
+    void writePages(String prefix, int pages, PageFormat format, String label) {
+        for (int page = 1; page <= pages; page++) {
+            String text = label + " / page " + page;
+            writeFile(pageKey(prefix, page, format), format == PageFormat.PNG ? PageFixtures.png(text) : PageFixtures.webp(text));
+        }
+    }
+
+    void writeFile(String objectKey, byte[] bytes) {
         try {
             Path file = STORAGE_ROOT.resolve(objectKey);
             Files.createDirectories(file.getParent());

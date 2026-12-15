@@ -2,13 +2,15 @@ package com.example.elibrary.lending;
 
 import static com.example.elibrary.shared.ErrorCode.ALREADY_BORROWED;
 import static com.example.elibrary.shared.ErrorCode.ARTICLE_NOT_FOUND;
-import static com.example.elibrary.shared.ErrorCode.ARTICLE_REQUIRED;
 import static com.example.elibrary.shared.ErrorCode.IDEMPOTENCY_KEY_REUSED;
 import static com.example.elibrary.shared.ErrorCode.ITEM_NOT_FOUND;
 import static com.example.elibrary.shared.ErrorCode.LOAN_LIMIT_REACHED;
 import static com.example.elibrary.shared.ErrorCode.LOAN_NOT_ACTIVE;
 import static com.example.elibrary.shared.ErrorCode.LOAN_NOT_FOUND;
 import static com.example.elibrary.shared.ErrorCode.NO_LICENCE_AVAILABLE;
+import static com.example.elibrary.shared.ErrorCode.PAGE_NOT_FOUND;
+
+import org.springframework.context.ApplicationEventPublisher;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -31,7 +33,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.example.elibrary.catalog.CatalogService;
-import com.example.elibrary.catalog.api.Items.ContentRef;
+import com.example.elibrary.catalog.api.Items.PageRef;
+import com.example.elibrary.catalog.api.Items.ReadableBook;
 import com.example.elibrary.catalog.api.Items.ItemKind;
 import com.example.elibrary.catalog.api.Items.ItemLabel;
 import com.example.elibrary.lending.repository.IdempotencyKeyRepository;
@@ -39,6 +42,7 @@ import com.example.elibrary.lending.repository.LicenceRepository;
 import com.example.elibrary.lending.api.Loans.Availability;
 import com.example.elibrary.lending.api.Loans.LoanStatus;
 import com.example.elibrary.lending.api.Loans.LoanView;
+import com.example.elibrary.lending.api.Loans.ReadingMetadata;
 import com.example.elibrary.lending.api.Loans.User;
 import com.example.elibrary.lending.model.Loan;
 import com.example.elibrary.lending.repository.LoanRepository;
@@ -63,15 +67,17 @@ public class LoanService {
     private final UserRepository users;
     private final CatalogService catalog;
     private final Clock clock;
+    private final ApplicationEventPublisher events;
 
     LoanService(LoanRepository loans, LicenceRepository licences, IdempotencyKeyRepository idempotencyKeys, UserRepository users,
-            CatalogService catalog, Clock clock) {
+            CatalogService catalog, Clock clock, ApplicationEventPublisher events) {
         this.loans = loans;
         this.licences = licences;
         this.idempotencyKeys = idempotencyKeys;
         this.users = users;
         this.catalog = catalog;
         this.clock = clock;
+        this.events = events;
     }
 
     /**
@@ -119,7 +125,7 @@ public class LoanService {
         if (idempotencyKey != null) {
             idempotencyKeys.save(userUuid, idempotencyKey, BORROW, requestHash, loan.getId());
         }
-        log.atInfo().addKeyValue("loanId", loan.getId()).addKeyValue("itemId", itemId).log("Item borrowed");
+        events.publishEvent(new LoanEvents.Borrowed(loan.getId(), itemId));
         return view(loan, label);
     }
 
@@ -169,30 +175,47 @@ public class LoanService {
     }
 
     /**
-     * Where the file of a book on loan is, if this user may read it now. The transaction ends here, before any file
-     * is opened, so no database connection is held while a large file is sent to a slow client.
-     *
-     * <p>The checks, in order: the loan is this user's (anyone else's is "not found"), it has not been returned or
-     * expired (the same rule as everywhere else: {@code isActiveAt}), and it is a book. They are repeated on every
-     * request, including each range of a download.
+     * What a reader needs to start reading a loan: for a book its title, author and number of pages; for a journal its
+     * articles with their page counts. If this user may not read the loan now, it says why (see {@link #activeLoan}).
      */
     @Transactional(readOnly = true)
-    public ContentRef bookContentRef(String subject, UUID loanId) {
+    public ReadingMetadata readingMetadata(String subject, UUID loanId) {
         Loan loan = activeLoan(subject, loanId);
-        if (kindOf(loan) != ItemKind.BOOK) {
-            throw new ApiException(ARTICLE_REQUIRED);
+        ItemLabel label = labelOf(catalog.labels(List.of(loan.getItemId())), loan);
+        if (label.kind() == ItemKind.BOOK) {
+            ReadableBook book = catalog.readableBook(loan.getItemId());
+            return new ReadingMetadata(loan.getId(), loan.getItemId(), ItemKind.BOOK, book.title(), book.author(),
+                    book.totalPages(), loan.getDueAt(), null);
         }
-        return catalog.bookContent(loan.getItemId());
+        return new ReadingMetadata(loan.getId(), loan.getItemId(), ItemKind.JOURNAL, label.title(), null, null,
+                loan.getDueAt(), catalog.readableArticles(loan.getItemId()));
     }
 
-    /** As {@link #bookContentRef}, for one article of the journal on loan. An article of another journal is not found. */
+    /**
+     * Where one page of a book on loan is, if this user may read it now. The transaction ends here, before any file is
+     * opened, so no database connection is held while an image is sent to a slow client.
+     *
+     * <p>The checks, in order: the loan is this user's (anyone else's is "not found"), it has not been returned or
+     * expired (the same rule as everywhere else: {@code isActiveAt}), it is a book, and the page exists. They are
+     * repeated on every request: a loan that ends between two pages grants no more.
+     */
     @Transactional(readOnly = true)
-    public ContentRef articleContentRef(String subject, UUID loanId, UUID articleId) {
+    public PageRef bookPageRef(String subject, UUID loanId, int pageNumber) {
+        Loan loan = activeLoan(subject, loanId);
+        if (kindOf(loan) != ItemKind.BOOK) {
+            throw new ApiException(PAGE_NOT_FOUND);
+        }
+        return catalog.bookPage(loan.getItemId(), pageNumber);
+    }
+
+    /** As {@link #bookPageRef}, for one page of one article of the journal on loan. An article of another journal is not found. */
+    @Transactional(readOnly = true)
+    public PageRef articlePageRef(String subject, UUID loanId, UUID articleId, int pageNumber) {
         Loan loan = activeLoan(subject, loanId);
         if (kindOf(loan) != ItemKind.JOURNAL) {
             throw new ApiException(ARTICLE_NOT_FOUND);
         }
-        return catalog.articleContent(loan.getItemId(), articleId);
+        return catalog.articlePage(loan.getItemId(), articleId, pageNumber);
     }
 
     /** The one place that decides a loan may be read: it is this user's, and it is active right now. */
@@ -254,7 +277,7 @@ public class LoanService {
         if (licences.giveBack(loan.getItemId()) == 0) {
             throw new IllegalStateException("No licence is out for item " + loan.getItemId());
         }
-        log.atInfo().addKeyValue("loanId", loan.getId()).addKeyValue("itemId", loan.getItemId()).log("Loan closed");
+        events.publishEvent(new LoanEvents.Closed(loan.getId(), loan.getItemId()));
         return true;
     }
 

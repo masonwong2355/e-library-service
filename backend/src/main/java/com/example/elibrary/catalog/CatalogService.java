@@ -60,6 +60,8 @@ public class CatalogService {
     /** Shorter than this, a trigram index cannot help, so a plain filter is used. */
     private static final int MIN_INDEXED_SEARCH_LENGTH = 3;
 
+    // ------------------ Book ------------------
+
     public Page<BookSummary> searchBooks(String query, Pageable page) {
         var rows = query.isEmpty() ? books.browse(ItemKind.BOOK, page)
                 : query.length() < MIN_INDEXED_SEARCH_LENGTH ? books.searchShort(containsPattern(query), page)
@@ -73,6 +75,8 @@ public class CatalogService {
                 .orElseThrow(() -> new ApiException(BOOK_NOT_FOUND));
     }
 
+    // ------------------ Journals ------------------
+    
     public Page<JournalSummary> searchJournals(String query, Pageable page) {
         var rows = query.isEmpty() ? journals.browse(ItemKind.JOURNAL, page)
                 : query.length() < MIN_INDEXED_SEARCH_LENGTH ? journals.searchShort(containsPattern(query), page)

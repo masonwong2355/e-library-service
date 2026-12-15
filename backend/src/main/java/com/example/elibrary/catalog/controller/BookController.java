@@ -39,7 +39,6 @@ class BookController {
             @RequestParam(defaultValue = "") @Size(max = 100) String q,
             @RequestParam(defaultValue = "0") @Min(0) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(50) int size) {
-        // Fixed sort, by title: it is part of the query. A client-chosen sort field is one more input to validate.
         return new PagedModel<>(catalog.searchBooks(q, PageRequest.of(page, size)));
     }
 

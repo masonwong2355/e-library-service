@@ -2,7 +2,7 @@ package com.example.elibrary.catalog.api;
 
 import java.util.UUID;
 
-/** What lending needs to know about a lendable item, which is a book or a journal. */
+/** a lendable item, which is a book or a journal. */
 public final class Items {
 
     private Items() {

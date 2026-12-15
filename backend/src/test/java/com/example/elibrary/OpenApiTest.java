@@ -3,7 +3,15 @@ package com.example.elibrary;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+
 import org.junit.jupiter.api.Test;
+import org.skyscreamer.jsonassert.JSONAssert;
+import org.skyscreamer.jsonassert.JSONCompareMode;
+import com.jayway.jsonpath.JsonPath;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -70,5 +78,17 @@ class OpenApiTest extends IntegrationTest {
     void publicEndpointsDoNotClaimToNeedAToken() throws Exception {
         mvc.perform(get("/v3/api-docs"))
                 .andExpect(jsonPath("$.paths['/api/v1/books/{id}'].get.responses['401']").doesNotExist());
+    }
+
+    /** docs/openapi.json is what a reader sees without running the app, so it must not drift from the real API. */
+    @Test
+    void theExportedSpecMatchesTheRealOne() throws Exception {
+        String actual = mvc.perform(get("/v3/api-docs")).andReturn().getResponse().getContentAsString();
+        String exported = Files.readString(Path.of("../docs/openapi.json"));
+
+        assertThat(exported).as("regenerate docs/openapi.json (see the README)").isNotBlank();
+        // The server URL depends on where the spec was fetched from, so it is not compared.
+        JSONAssert.assertEquals(JsonPath.parse(exported).delete("$.servers").jsonString(),
+                JsonPath.parse(actual).delete("$.servers").jsonString(), JSONCompareMode.STRICT);
     }
 }

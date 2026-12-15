@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>E-Library architecture, simply</title>
+<style>
+  :root {
+    --ink: #1f2a30; --muted: #5b6770; --line: #3b4850;
+    --catalog: #dbe8f5; --catalog-b: #2f6aa3;
+    --lending: #dcefdc; --lending-b: #2f7d3b;
+    --content: #f8e8c8; --content-b: #a86a10;
+    --edge: #e7e7e2;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 28px; background: #fffdf8; color: var(--ink);
+         font: 15px/1.35 "Helvetica Neue", Helvetica, Arial, "Segoe UI", sans-serif; }
+  /* One grid, so everything in a row lines up: row 2 catalog, row 4 lending, row 6 content. */
+  .map { width: 1280px; margin: 0 auto; display: grid;
+         grid-template-columns: 110px 90px 190px 110px 380px 110px 210px;
+         grid-template-rows: 40px 100px 30px 100px 30px 100px 14px; }
+  .box { border: 2px solid var(--line); border-radius: 10px; background: #fff; padding: 12px 14px;
+         display: flex; flex-direction: column; justify-content: center; }
+  .box b { font-size: 16px; }
+  .box span { color: var(--muted); font-size: 13px; }
+  .keycloak { background: var(--edge); }
+  .app { grid-column: 5; grid-row: 1 / 8; border: 2px dashed var(--line); border-radius: 14px; }
+  .app::before { content: "Spring Boot: one app, three modules"; display: block; padding: 11px 16px;
+                 font: 600 12px ui-monospace, Menlo, monospace; letter-spacing: .04em; color: var(--muted); }
+  .mod { grid-column: 5; margin: 0 14px; border: 2px solid; border-radius: 10px; padding: 12px 14px;
+         display: flex; flex-direction: column; justify-content: center; }
+  .mod b { font: 700 16px ui-monospace, Menlo, monospace; }
+  .mod span { font-size: 13px; }
+  .catalog { grid-row: 2; background: var(--catalog); border-color: var(--catalog-b); }
+  .lending { grid-row: 4; background: var(--lending); border-color: var(--lending-b); }
+  .content { grid-row: 6; background: var(--content); border-color: var(--content-b); }
+  .arrow { display: flex; flex-direction: column; align-items: center; justify-content: center;
+           color: var(--line); font-size: 12px; text-align: center; }
+  .arrow i { font-style: normal; font-size: 28px; line-height: 1; }
+  .user { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  .user b { font-size: 16px; }
+  .user span { color: var(--muted); font-size: 13px; }
+  .login { grid-column: 3; grid-row: 3; flex-direction: row; gap: 8px; }
+  .login i { font-size: 20px; }
+</style>
+</head>
+<body>
+<div class="map" role="img" aria-label="A user opens the web app in a browser, which logs in with Keycloak and calls a Spring Boot app made of three modules. The app checks Keycloak's tokens. Catalog and lending use PostgreSQL; content reads page images.">
+
+  <div class="app"></div>
+
+  <div class="box keycloak" style="grid-column:3;grid-row:2"><b>Keycloak</b><span>login, and the tokens</span></div>
+  <div class="arrow login"><i>↕</i>login</div>
+  <div class="box" style="grid-column:3;grid-row:4"><b>Browser</b><span>Next.js web app</span></div>
+
+  <div class="user" style="grid-column:1;grid-row:4">
+    <svg viewBox="0 0 60 60" width="60" height="60" aria-hidden="true"><circle cx="30" cy="20" r="11" fill="#fff" stroke="#3b4850" stroke-width="2.5"/><path d="M9 54 Q9 34 30 34 Q51 34 51 54z" fill="#fff" stroke="#3b4850" stroke-width="2.5"/></svg>
+    <b>User</b><span>reader</span>
+  </div>
+  <div class="arrow" style="grid-column:2;grid-row:4"><i>→</i>uses</div>
+
+  <div class="arrow" style="grid-column:4;grid-row:2"><i>←</i>app checks tokens</div>
+  <div class="arrow" style="grid-column:4;grid-row:4"><i>→</i>REST + token</div>
+
+  <div class="mod catalog"><b>catalog</b><span>what exists: books, journals, page counts</span></div>
+  <div class="mod lending"><b>lending</b><span>licences, loans, who may read. Calls catalog and content</span></div>
+  <div class="mod content"><b>content</b><span>opens a page file by an approved key</span></div>
+
+  <div class="arrow" style="grid-column:6;grid-row:2"><i>→</i></div>
+  <div class="arrow" style="grid-column:6;grid-row:4"><i>→</i></div>
+  <div class="arrow" style="grid-column:6;grid-row:6"><i>→</i></div>
+
+  <div class="box" style="grid-column:7;grid-row:2 / 5"><b>PostgreSQL</b><span>catalog data, loans, licences</span></div>
+  <div class="box" style="grid-column:7;grid-row:6"><b>Page images</b><span>read-only folder</span></div>
+</div>
+</body>
+</html>

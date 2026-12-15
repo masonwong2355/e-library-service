@@ -214,9 +214,9 @@
 
     <div class="card">
       <h3><span class="tag t-l">lending</span>Licences use one atomic UPDATE, not read-then-write</h3>
-      <p><code>update licence set available = available - 1 where item_id = ? and available &gt; 0</code>. Zero rows updated means none left. A return uses the opposite condition, so a licence cannot be given back twice.</p>
+      <p><code>update licence set available_licences = available_licences - 1 where item_id = ? and available_licences &gt; 0</code>. Zero rows updated means none left. A return adds one only while <code>available_licences &lt; total_licences</code>, so a licence cannot be given back twice.</p>
       <p><span class="why">Why:</span> when two people borrow the last licence at once, the database lets only one succeed, with no application-level locking. A per-user advisory lock serialises one user's own concurrent borrows, so the limit of 5 active loans cannot be slipped past.</p>
-      <p class="cost">Cost: some hand-written SQL. Reads use JPA; SQL is used only where correctness depends on one atomic statement.</p>
+      <p class="cost">Cost: some hand-written SQL. Reads and mapping use JPA; hand-written SQL is limited to the licence counter, the user row and the idempotency key.</p>
     </div>
 
     <div class="card">
@@ -274,7 +274,7 @@
     <div class="card">
       <h3><span class="tag t-s">database</span>UUIDs, Flyway, and indexes that follow real queries</h3>
       <p>All ids are UUIDs: they cannot be guessed or counted, and they can be created outside the database. Flyway owns the schema and Hibernate only validates. Each index answers a query that exists, for example trigram indexes for title search and a partial unique index for "one open loan per user and item".</p>
-      <p><span class="why">Why:</span> browse and search are different queries and need different indexes. The README measures this on 300,000 books: browse about 0.6 ms, search about 5 to 7 ms (about 120 ms with the earlier shape).</p>
+      <p><span class="why">Why:</span> browse and search are different queries and need different indexes. <a href="design.md#reading-a-lot-of-text">The design notes</a> measure this on 300,000 books: browse about 0.6 ms, search about 5 to 7 ms (about 120 ms with the earlier shape).</p>
     </div>
   </div>
 
@@ -313,10 +313,10 @@
     <thead><tr><th>Limit</th><th>Why it is accepted, or how it is handled</th></tr></thead>
     <tbody>
       <tr><td>Not DRM; a delivered page cannot be revoked</td><td>The aim is to limit how much a user can get and for how long. Real DRM needs a licensed reader.</td></tr>
-      <tr><td>No rate limiting inside the app</td><td>Listed in the TODO: it belongs at a gateway, per user from the token and per IP for anonymous traffic.</td></tr>
+      <tr><td>No rate limiting inside the app</td><td>Not in the app: it belongs at a gateway, per user from the token and per IP for anonymous traffic.</td></tr>
       <tr><td>The cache (Caffeine) is per instance</td><td>It holds only facts that rarely change (kind, title, page location). Loan authorisation is never cached, so expiry takes effect at once.</td></tr>
       <tr><td>Pages are read from a local folder</td><td>Several instances need the same folder mounted, or another <code>ContentStorage</code> implementation.</td></tr>
-      <tr><td>No renewals, no catalog import, no automated web tests</td><td>Recorded in the TODO. The scope is stated rather than hidden.</td></tr>
+      <tr><td>No renewals, no catalog import, no automated web tests</td><td>Stated in the README's limitations. The scope is stated rather than hidden.</td></tr>
       <tr><td>Page images have no selectable text or search</td><td>A production system would add a text layer or an accessible alternative.</td></tr>
     </tbody>
   </table>
@@ -328,7 +328,7 @@
   </div>
 
 
-  <footer>Last updated 2026-12-15. Compiled from the working tree on <code>main</code> (uncommitted changes included) and the README, not from a running deployment.</footer>
+  <footer>Last updated 2026-12-15. Checked against the code on <code>main</code> (commit 873febf) and the design notes, not against a running deployment.</footer>
 </main>
 </body>
 </html>

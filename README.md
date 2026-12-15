@@ -74,7 +74,7 @@ that loan. Returning a book, or it expiring, stops the next page.
 | API docs   | springdoc OpenAPI (Swagger UI), RFC 9457 problem details                                                        |
 | Cache      | Caffeine (item facts and page locations only)                                                                   |
 | Tests      | JUnit 5, Testcontainers (real PostgreSQL), MockMvc, JaCoCo                                                      |
-| Run and CI | Docker Compose, GitHub Actions                                                                                  |
+| Run        | Docker Compose                                                                                  |
 
 
 
@@ -318,8 +318,8 @@ More, with the reasoning, in [docs/design.md](docs/design.md#trade-offs).
 
 ## Testing
 
-**167 automated tests, about 94% line and 82% branch coverage** (JaCoCo). GitHub Actions runs them on every push
-(`./mvnw verify` for the backend; build and type check for the web app). Locally: `cd backend && ./mvnw verify`.
+**167 automated tests, about 94% line and 82% branch coverage** (JaCoCo). Run them with `cd backend && ./mvnw verify`;
+there is no CI pipeline, so they are run locally (a fresh clone of this repo passes them).
 
 - **Unit tests: 18**
 - **Integration tests: 148** (Spring Boot with a real PostgreSQL), plus 1 architecture test for module boundaries

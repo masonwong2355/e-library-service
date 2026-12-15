@@ -13,6 +13,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -49,8 +51,11 @@ public class CatalogService {
     private final ArticleRepository articles;
     private final CatalogItemRepository items;
 
+    private final Cache pageLocations;
+
     CatalogService(BookRepository books, JournalRepository journals, ArticleRepository articles,
-            CatalogItemRepository items) {
+            CatalogItemRepository items, CacheManager caches) {
+        this.pageLocations = caches.getCache("pageLocations");
         this.books = books;
         this.journals = journals;
         this.articles = articles;
@@ -138,20 +143,40 @@ public class CatalogService {
      * read: callers must already have checked that the reader holds an active loan, and the reference must go no
      * further than the content storage.
      */
-    @Cacheable("bookPage")
     public PageRef bookPage(UUID bookId, int pageNumber) {
-        var row = books.findPagesById(bookId).orElseThrow(() -> new ApiException(BOOK_NOT_FOUND));
-        return pageRef(row.getObjectPrefix(), row.getTotalPages(), row.getPageFormat(), pageNumber);
+        PageLocation where = locationOf(List.of("book", bookId), () -> {
+            var row = books.findPagesById(bookId).orElseThrow(() -> new ApiException(BOOK_NOT_FOUND));
+            return new PageLocation(row.getObjectPrefix(), row.getTotalPages(), row.getPageFormat());
+        });
+        return pageRef(where.prefix(), where.totalPages(), where.format(), pageNumber);
     }
 
     /**
      * Where one page of an article is, but only if the article belongs to this journal. An article of another journal
      * is reported as not found, exactly like one that does not exist.
      */
-    @Cacheable("articlePage")
     public PageRef articlePage(UUID journalId, UUID articleId, int pageNumber) {
-        var row = articles.findPages(articleId, journalId).orElseThrow(() -> new ApiException(ARTICLE_NOT_FOUND));
-        return pageRef(row.getObjectPrefix(), row.getTotalPages(), row.getPageFormat(), pageNumber);
+        PageLocation where = locationOf(List.of("article", journalId, articleId), () -> {
+            var row = articles.findPages(articleId, journalId).orElseThrow(() -> new ApiException(ARTICLE_NOT_FOUND));
+            return new PageLocation(row.getObjectPrefix(), row.getTotalPages(), row.getPageFormat());
+        });
+        return pageRef(where.prefix(), where.totalPages(), where.format(), pageNumber);
+    }
+
+    /** Where a work's pages are: one entry per book or article, so turning to another page reuses it. */
+    private record PageLocation(String prefix, Integer totalPages, PageFormat format) {
+    }
+
+    /** Cached, but a missing book or article throws and so is never cached. */
+    private PageLocation locationOf(Object key, java.util.function.Supplier<PageLocation> load) {
+        try {
+            return pageLocations.get(key, load::get);
+        } catch (Cache.ValueRetrievalException e) {
+            if (e.getCause() instanceof RuntimeException cause) {
+                throw cause;
+            }
+            throw e;
+        }
     }
 
     private static PageRef pageRef(String prefix, Integer totalPages, PageFormat format, int pageNumber) {

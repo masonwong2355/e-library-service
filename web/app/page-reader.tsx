@@ -84,7 +84,7 @@ export function PageReader({ title, byline, dueAt, totalPages, pagesPath, onEnde
         const failed = explain(error);
         setLoading(false);
         setFailure(failed);
-        if (failed.ended || failed.signIn) show(undefined);       // do not keep showing a page the reader may no longer see
+        show(undefined);       // the page number has changed: never leave the previous page on screen under it
         if (failed.ended) onEnded();
       });
     return () => controller.abort();

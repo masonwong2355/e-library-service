@@ -37,7 +37,7 @@ class BookController {
     @GetMapping
     PagedModel<BookSummary> search(
             @RequestParam(defaultValue = "") @Size(max = 100) String q,
-            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "0") @Min(0) @Max(10_000) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(50) int size) {
         return new PagedModel<>(catalog.searchBooks(q, PageRequest.of(page, size)));
     }

@@ -42,6 +42,7 @@
               "type": "integer",
               "format": "int32",
               "default": 0,
+              "maximum": 10000,
               "minimum": 0
             }
           },
@@ -2901,6 +2902,7 @@
               "type": "integer",
               "format": "int32",
               "default": 0,
+              "maximum": 10000,
               "minimum": 0
             }
           },
@@ -3361,6 +3363,7 @@
               "type": "integer",
               "format": "int32",
               "default": 0,
+              "maximum": 10000,
               "minimum": 0
             }
           },

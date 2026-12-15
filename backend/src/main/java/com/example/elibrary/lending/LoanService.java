@@ -254,8 +254,9 @@ public class LoanService {
         return page.stream().map(loan -> new OverdueRef(loan.getId(), loan.getDueAt())).toList();
     }
 
-    void expire(UUID loanId) {
-        loans.findById(loanId).ifPresent(loan -> close(loan, clock.instant()));
+    /** True only if this call closed the loan; false if someone else (the user, another instance) already had. */
+    boolean expire(UUID loanId) {
+        return loans.findById(loanId).map(loan -> close(loan, clock.instant())).orElse(false);
     }
 
     void purgeIdempotencyKeys() {

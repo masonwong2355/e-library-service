@@ -38,4 +38,26 @@ class PageQueryCountTest extends IntegrationTest {
         mvc.perform(get("/api/v1/loans/{id}/pages/1", loan).with(user(subject))).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("LOAN_NOT_ACTIVE"));
     }
+
+    /** What a page costs: 3 queries the first time anyone reads a book, then 1 for every page, whoever asks. */
+    @Test
+    void thePageLocationIsCachedPerBookSoAnotherPageOrReaderReusesIt() throws Exception {
+        UUID book = bookWithLicences(3);
+        String alice = "alice-" + UUID.randomUUID();
+        String bob = "bob-" + UUID.randomUUID();
+        UUID aliceLoan = loans.borrow(new User(alice, null), book, null).id();
+        UUID bobLoan = loans.borrow(new User(bob, null), book, null).id();
+
+        SqlRecorder.clear();
+        mvc.perform(get("/api/v1/loans/{id}/pages/1", aliceLoan).with(user(alice))).andExpect(status().isOk());
+        assertThat(SqlRecorder.statements()).as("cold: the loan, the item's kind, where the pages are").hasSize(3);
+
+        SqlRecorder.clear();
+        mvc.perform(get("/api/v1/loans/{id}/pages/2", aliceLoan).with(user(alice))).andExpect(status().isOk());
+        assertThat(SqlRecorder.statements()).as("another page of the same book").hasSize(1);
+
+        SqlRecorder.clear();
+        mvc.perform(get("/api/v1/loans/{id}/pages/3", bobLoan).with(user(bob))).andExpect(status().isOk());
+        assertThat(SqlRecorder.statements()).as("another reader, another page").hasSize(1);
+    }
 }

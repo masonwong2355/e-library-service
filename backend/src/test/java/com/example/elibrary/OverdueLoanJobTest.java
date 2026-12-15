@@ -77,10 +77,35 @@ class OverdueLoanJobTest extends IntegrationTest {
 
     @Test
     void aRunWithNothingOverdueDoesNothing() {
-        assertThat(job.run(5, 2)).isEqualTo(new OverdueLoanJob.Result(0, 0, false));
+        assertThat(job.run(5, 2)).isEqualTo(new OverdueLoanJob.Result(0, 0, 0, false));
     }
 
     /** n loans on n different books, each overdue by a different amount: the first returned is the oldest. */
+    /**
+     * A loan that the user (or another instance) closed between the job reading it and closing it is not counted as
+     * closed by this run. The trigger makes the job's own update change no row, which is what losing that race looks like.
+     */
+    @Test
+    void aLoanClosedBySomeoneElseFirstIsSkippedNotCounted() {
+        UUID raced = overdueLoans(1).get(0);
+        jdbc.execute("create or replace function ignore_loan_close() returns trigger language plpgsql "
+                + "as $$ begin return null; end $$");
+        jdbc.execute("create trigger ignore_loan_close before update on loan for each row "
+                + "when (old.id = '" + raced + "' and new.returned_at is not null) execute function ignore_loan_close()");
+        OverdueLoanJob.Result raceRun;
+        try {
+            raceRun = job.run(500, 5);
+        } finally {
+            jdbc.execute("drop trigger ignore_loan_close on loan");
+            jdbc.execute("drop function ignore_loan_close()");
+        }
+
+        assertThat(raceRun).isEqualTo(new OverdueLoanJob.Result(0, 1, 0, false));
+        assertThat(isClosed(raced)).isFalse();
+        assertThat(job.run(500, 5).closed()).isOne();           // with nobody in the way, the next run closes it
+        assertThat(isClosed(raced)).isTrue();
+    }
+
     /** Dropping old idempotency keys is housekeeping: if it breaks, the loans that are due must still be returned. */
     @Test
     void aFailureCleaningUpIdempotencyKeysDoesNotStopOverdueLoansBeingReturned() {

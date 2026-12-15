@@ -21,8 +21,12 @@ public class OverdueLoanJob {
 
     private static final Logger log = LoggerFactory.getLogger(OverdueLoanJob.class);
 
-    /** What a run did. {@code moreRemain} is true when it stopped at the cap while full pages were still coming. */
-    public record Result(int closed, int failed, boolean moreRemain) {
+    /**
+     * What a run did. {@code closed} counts only loans this run closed; {@code skipped} are loans someone else closed
+     * first (the user returned it, or another instance got there), which is normal and needs no action; {@code failed}
+     * threw. {@code moreRemain} is true when it stopped at the cap while full pages were still coming.
+     */
+    public record Result(int closed, int skipped, int failed, boolean moreRemain) {
     }
 
     private final LoanService loans;
@@ -34,9 +38,10 @@ public class OverdueLoanJob {
     @Scheduled(fixedDelayString = "${elibrary.overdue-check-interval:PT1M}")
     public void returnOverdueLoans() {
         Result result = run(BATCH_SIZE, MAX_BATCHES_PER_RUN);
-        if (result.closed() + result.failed() > 0) {
+        if (result.closed() + result.skipped() + result.failed() > 0) {
             var event = result.failed() > 0 || result.moreRemain() ? log.atWarn() : log.atInfo();
-            event.addKeyValue("closed", result.closed()).addKeyValue("failed", result.failed())
+            event.addKeyValue("closed", result.closed()).addKeyValue("skipped", result.skipped())
+                    .addKeyValue("failed", result.failed())
                     .addKeyValue("moreRemain", result.moreRemain()).log("Overdue loan run finished");
         }
     }
@@ -50,6 +55,7 @@ public class OverdueLoanJob {
             log.atError().setCause(e).log("Could not purge expired idempotency keys");
         }
         int closed = 0;
+        int skipped = 0;
         int failed = 0;
         boolean moreRemain = false;
         LoanService.OverdueRef after = null;
@@ -58,8 +64,11 @@ public class OverdueLoanJob {
             for (var loan : page) {
                 // One transaction each, so a single bad loan does not hold up the rest.
                 try {
-                    loans.expire(loan.id());
-                    closed++;
+                    if (loans.expire(loan.id())) {
+                        closed++;
+                    } else {
+                        skipped++;
+                    }
                 } catch (RuntimeException e) {
                     failed++;
                     log.atError().addKeyValue("loanId", loan.id()).setCause(e).log("Could not expire loan");
@@ -71,6 +80,6 @@ public class OverdueLoanJob {
             after = page.get(page.size() - 1);
             moreRemain = batch == maxBatches;
         }
-        return new Result(closed, failed, moreRemain);
+        return new Result(closed, skipped, failed, moreRemain);
     }
 }

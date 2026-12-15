@@ -15,17 +15,17 @@ const keycloak =
 // init() may only run once per page load, and React runs effects twice in development.
 let initialised: Promise<boolean> | undefined;
 
-type Auth = { ready: boolean; username?: string; login: () => void; logout: () => void };
+type Auth = { ready: boolean; username?: string; subject?: string; login: () => void; logout: () => void };
 
 const AuthContext = createContext<Auth>({ ready: false, login: () => {}, logout: () => {} });
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<{ ready: boolean; username?: string }>({ ready: false });
+  const [state, setState] = useState<{ ready: boolean; username?: string; subject?: string }>({ ready: false });
 
   useEffect(() => {
     initialised ??= keycloak!.init({ onLoad: 'check-sso', pkceMethod: 'S256', checkLoginIframe: false });
     initialised
-      .then(() => setState({ ready: true, username: keycloak!.tokenParsed?.preferred_username }))
+      .then(() => setState({ ready: true, username: keycloak!.tokenParsed?.preferred_username, subject: keycloak!.tokenParsed?.sub }))
       // Browsing still works when Keycloak is down.
       .catch(() => setState({ ready: true }));
   }, []);

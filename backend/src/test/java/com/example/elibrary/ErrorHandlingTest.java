@@ -124,6 +124,19 @@ class ErrorHandlingTest extends IntegrationTest {
                 .andExpect(jsonPath("$.errors[0].field").value("page"));
     }
 
+    /** page * size must not overflow the offset: an absurd page is refused as input, not turned into a 500. */
+    @Test
+    void anAbsurdPageNumberIsAValidationFailureOnEveryList() throws Exception {
+        for (String url : new String[] { "/api/v1/books", "/api/v1/journals", "/api/v1/loans" }) {
+            mvc.perform(get(url).param("page", "50000000").param("size", "50").with(user("someone")))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+                    .andExpect(jsonPath("$.errors[0].field").value("page"));
+            mvc.perform(get(url).param("page", "10000").param("size", "50").with(user("someone")))   // the largest allowed
+                    .andExpect(status().isOk());
+        }
+    }
+
     @Test
     void aPageNumberOutOfRangeNamesThePageNumber() throws Exception {
         mvc.perform(get("/api/v1/loans/{id}/pages/0", UUID.randomUUID()).with(user("someone")))

@@ -73,6 +73,9 @@ The coverage report is written to `backend/target/site/jacoco/`.
 
 There is no endpoint that returns a whole book, article or PDF.
 
+Every list takes `page` (0 to 10,000) and `size` (1 to 50), so the offset (`page` times `size`) can never overflow: an absurd page is a
+`400 VALIDATION_FAILED` naming `page`, not a 500.
+
 Every error is an RFC 9457 problem detail with a stable `code` and a `requestId`, including the ones that never reach a
 controller (a missing or invalid token):
 
@@ -383,7 +386,7 @@ and not once per document.
   system would add a text layer or an accessible alternative.
 - Pages are rendered ahead of time, so they must be re-prepared when a work changes, and each page request costs a
   database read for the authorisation.
-- Page-by-page requests are more requests than one download, and there is no rate limit in the app to bound them (see Assumptions). A warm page request runs one database query (see [Caching and limits](#caching-and-limits)).
+- Page-by-page requests are more requests than one download, and there is no rate limit in the app to bound them (see Assumptions). A page request needs one database query when the catalog facts it needs are already cached, and three for the first request for a book (see [Caching and limits](#caching-and-limits)).
 
 **Future production architecture** (not built): private S3 bucket (no public access) behind CloudFront with origin access
 control; the backend keeps the decision and issues **short-lived signed access for one page** (or a small number of
@@ -566,23 +569,39 @@ curl -s -o page.webp -w '%{http_code}\n' -H "Authorization: Bearer $ALICE" $API/
 - **The overdue job isolates its failures.** Each loan is expired on its own, and cleaning up old idempotency keys is
   separate housekeeping: if it fails it is logged and the loans that are due are still returned.
 - **The web app keeps the Idempotency-Key as long as a borrow could have succeeded.** A network failure, a timeout or a
-  5xx keeps it; so does a `401` (sign in again), because that means the server did
-  not look at the request and say nothing about an earlier attempt whose reply was lost. Only a definite answer (success,
-  or a rejection such as `ALREADY_BORROWED`) drops it. Otherwise a borrow that went through, followed by a `401`, would be
-  retried with a new key and reported as "already borrowed".
-
+  5xx keeps it; so does a `401` (the session ended), because that means the server did not look at the request and says
+  nothing about an earlier attempt whose reply was lost. Only a definite answer (success, or a rejection such as
+  `ALREADY_BORROWED`) drops it. Otherwise a borrow that went through, followed by a `401`, would be retried with a new key
+  and reported as "already borrowed".
+- **The key survives a reload and a sign-in.** It is kept in `sessionStorage` (this tab only), scoped to the signed-in user
+  and the item, and it expires after 24 hours, the same as the backend keeps keys. After a reload, a remount or the
+  sign-in redirect, the page opens saying an earlier attempt may have gone through, and Borrow retries with the same key.
+  On a `401` the page offers **Sign in again**. Another user, or another item, never reuses the key. If storage is
+  unavailable the key is kept in memory only.
+- **Browsing does not depend on availability.** The list is shown as soon as the catalog answers; availability comes from
+  lending in a separate call, and if it fails each item says "Availability unknown" (Borrow is still decided by the backend).
+- **A page that fails to load clears the previous page**, so the page number and the image on screen always agree.
 
 ## Caching and limits
 
 **What is cached** (Caffeine, in each instance's memory, at most 10,000 entries, 10 minutes): an item's kind and title
-(`CatalogService.label`) and where a page is (`bookPage`, `articlePage`). These almost never change, and a page request
-needs both. A changed work is seen after at most 10 minutes; a re-rendered work uses a new prefix (`v2`) and would
-need the entry evicted if it must show at once.
+(`CatalogService.label`) and where a work's pages are (prefix, page count and format). The page location is cached **once
+per book or article, not once per page**, so turning to another page, or another reader opening the same book, reuses it.
+These almost never change. A changed work is seen after at most 10 minutes; a re-rendered work uses a new prefix (`v2`)
+and would need the entry evicted if it must show at once. A missing book or article is never cached.
 
-**What is never cached:** whether a loan may be read. Turning a page runs one query, "is this loan this user's, and
-active", so a returned or expired loan stops the next page at once. Before, a page ran four queries: the user by
-subject, the loan, the item's kind, and the page reference. Now the user and the loan are one join, and the other two
-come from the cache (`PageQueryCountTest` counts the queries and checks that a returned loan is still refused).
+**What is never cached:** whether a loan may be read. Every page request asks the database "is this loan this user's, and
+active", so a returned or expired loan stops the next page at once. What a page costs in queries:
+
+| Request | Queries |
+|---|---|
+| First page anyone reads of a book (cold) | 3: the loan, the item's kind, where the pages are |
+| Another page of the same book | 1: the loan |
+| Another reader, any page of that book | 1: the loan |
+| After the entries expire (10 minutes) | back to 3 for the next request |
+
+Before the cache, every page cost four queries (the user by subject, the loan, the item's kind, the page reference); now the
+user and the loan are one join. `PageQueryCountTest` counts these numbers and checks that a returned loan is still refused.
 Not cached: availability (it changes with every borrow and return), search results (too many keys), and book and
 journal details (an HTTP `Cache-Control` and `ETag` would be cheaper than a server cache, and nothing measured needs it).
 
@@ -636,7 +655,7 @@ a borrower who finds the item out of licences closes one expired loan of that it
 SKIP LOCKED`, so a loan already being closed is passed over, never waited for), or the overdue job does it. The job
 runs every minute. It walks the overdue loans oldest first in pages of 500, up to 20 pages a run, so one run is bounded. A loan
 that fails is logged and passed over for that run, without holding up the ones after it, and is tried again in the
-next run; a run reports how many it closed and failed, and whether it stopped at the cap with more to do. Closing is
+next run; a run reports how many it closed, how many it skipped (someone else, usually the user, closed the loan first, which is normal) and how many failed, and whether it stopped at the cap with more to do. Only a loan this run really closed counts as closed. Closing is
 atomic, so the job is safe on several instances.
 
 **What a user sees.** The availability endpoint counts a licence held by an expired loan as free, so the page agrees

@@ -19,6 +19,7 @@ export default function BrowsePage() {
   const [search] = useDebouncedValue(query, 300);
   const [results, setResults] = useState<Page<Entry>>();
   const [availability, setAvailability] = useState<Record<string, Availability>>({});
+  const [availabilityUnknown, setAvailabilityUnknown] = useState(false);
   const [error, setError] = useState<string>();
 
   useEffect(() => {
@@ -26,12 +27,18 @@ export default function BrowsePage() {
     let stale = false;
     const params = new URLSearchParams({ q: search, page: String(page - 1), size: '8' });
     api<Page<Entry>>(`/${kind}?${params}`)
-      .then(async (result) => {
-        const free = await fetchAvailability(result.content.map((entry) => entry.id));
+      .then((result) => {
         if (stale) return;
+        // The list is shown as soon as the catalog answers. Availability comes from lending and is fetched
+        // separately: if it fails, the list stays and each item says "Availability unknown" (Borrow is still decided
+        // by the backend).
         setResults(result);
-        setAvailability(free);
+        setAvailability({});
+        setAvailabilityUnknown(false);
         setError(undefined);
+        fetchAvailability(result.content.map((entry) => entry.id))
+          .then((free) => { if (!stale) setAvailability(free); })
+          .catch(() => { if (!stale) setAvailabilityUnknown(true); });
       })
       .catch((e: Error) => { if (!stale) setError(e.message); });
     return () => { stale = true; };
@@ -65,7 +72,7 @@ export default function BrowsePage() {
               <Anchor component={Link} href={`/${kind}/${entry.id}`} fw={600}>{entry.title}</Anchor>
               <Text size="sm" c="dimmed">{'author' in entry ? entry.author : entry.publisher}</Text>
             </div>
-            <AvailabilityBadge availability={availability[entry.id]} />
+            <AvailabilityBadge availability={availability[entry.id]} unknown={availabilityUnknown} />
           </Group>
         </Card>
       ))}
